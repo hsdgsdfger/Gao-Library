@@ -31,7 +31,8 @@ export interface BrowseSortPreferencesStorage {
   removeItem(key: string): void;
 }
 
-export const BROWSE_SORT_PREF_KEY = 'serpent.browse-sort-prefs.v1';
+// v2：默认排序方向改为降序（最新在前），旧 v1 偏好（名称升序）不再沿用。
+export const BROWSE_SORT_PREF_KEY = 'serpent.browse-sort-prefs.v2';
 export const SEARCH_SORT_PREF_KEY = 'serpent.search-sort-prefs.v1';
 
 export const DEFAULT_BROWSE_SORT_PREFERENCES: BrowseSortPreferences = {

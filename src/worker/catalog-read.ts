@@ -737,6 +737,9 @@ export function buildCatalogSortOrder(input: {
   if (input.sort) {
     const field = input.sort.field;
     const direction = input.sort.order === 'desc' ? 'DESC' : 'ASC';
+    // 目标列缺失时回退到名称排序，并保留用户选的方向。
+    // 原先固定用 ASC 回退，会出现"选了降序却仍按升序排"的静默失效。
+    const fallbackNameSort = `${nameSortExpr} ${direction}, a.relative_file_path ${direction}, a.asset_id ASC`;
     const sortable = {
       modified_at: input.revisionColumns.has('modified_at'),
       byte_size: input.revisionColumns.has('byte_size'),
@@ -751,29 +754,36 @@ export function buildCatalogSortOrder(input: {
         sql: `${nameSortExpr} ${direction}, a.relative_file_path ${direction}, a.asset_id ASC`,
         params: [],
       };
-      case 'modified_at': return { sql: sortable.modified_at ? `r.modified_at ${direction}, a.asset_id ASC` : defaultNameSort, params: [] };
+      case 'modified_at': return {
+        // 旧库 revisions 可能缺 modified_at 列；回退到资产 updated_at，
+        // 避免静默按名称排序（用户看到"选了没效果"）。
+        sql: sortable.modified_at
+          ? `COALESCE(r.modified_at, a.updated_at) ${direction}, a.asset_id ASC`
+          : `a.updated_at ${direction}, a.asset_id ASC`,
+        params: [],
+      };
       case 'created_at': return { sql: `a.created_at ${direction}, a.asset_id ASC`, params: [] };
-      case 'byte_size': return { sql: sortable.byte_size ? `r.byte_size ${direction}, a.asset_id ASC` : defaultNameSort, params: [] };
+      case 'byte_size': return { sql: sortable.byte_size ? `r.byte_size ${direction}, a.asset_id ASC` : fallbackNameSort, params: [] };
       case 'long_edge': {
-        if (!sortable.long_edge) return { sql: defaultNameSort, params: [] };
+        if (!sortable.long_edge) return { sql: fallbackNameSort, params: [] };
         const width = 'COALESCE(duration_meta.width, technical_thumbnail.width)';
         const height = 'COALESCE(duration_meta.height, technical_thumbnail.height)';
         const edge = `NULLIF(MAX(COALESCE(${width}, 0), COALESCE(${height}, 0)), 0)`;
         return { sql: `${edge} IS NULL ASC, ${edge} ${direction}, a.asset_id ASC`, params: [] };
       }
-      case 'duration': return { sql: sortable.duration ? `duration_meta.duration_ms IS NULL ASC, duration_meta.duration_ms ${direction}, a.asset_id ASC` : defaultNameSort, params: [] };
+      case 'duration': return { sql: sortable.duration ? `duration_meta.duration_ms IS NULL ASC, duration_meta.duration_ms ${direction}, a.asset_id ASC` : fallbackNameSort, params: [] };
       case 'rating': return {
         sql: sortable.rating
           ? `${input.hasAiContent
             ? `COALESCE(NULLIF(m.rating, 0), (SELECT CAST(ac.value AS INTEGER) FROM ai_content ac WHERE ac.asset_id = a.asset_id AND ac.field_name = 'rating' ORDER BY ac.generated_at DESC, ac.ai_content_id DESC LIMIT 1), 0)`
             : 'COALESCE(m.rating, 0)'} ${direction}, a.asset_id ASC`
-          : defaultNameSort,
+          : fallbackNameSort,
         params: [],
       };
       case 'author': return {
         sql: sortable.author
           ? `COALESCE(m.author, '') = '' ASC, COALESCE(m.author, '') COLLATE NOCASE ${direction}, a.asset_id ASC`
-          : defaultNameSort,
+          : fallbackNameSort,
         params: [],
       };
       case 'color': return {
@@ -782,10 +792,10 @@ export function buildCatalogSortOrder(input: {
                palette_meta.dominant_hue ${direction},
                palette_meta.dominant_lightness ${direction},
                a.asset_id ASC`
-          : defaultNameSort,
+          : fallbackNameSort,
         params: [],
       };
-      default: return { sql: defaultNameSort, params: [] };
+      default: return { sql: fallbackNameSort, params: [] };
     }
   }
   if (input.sessionMode) return { sql: 'a.asset_id ASC', params: [] };

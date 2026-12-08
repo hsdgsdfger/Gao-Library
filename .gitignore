@@ -54,8 +54,7 @@ CLAUDE.md
 .beads/
 .github/
 
-# 本地自用打包产物与超分运行时（不入库）
+# 本地自用打包产物（不入库）
 out-build*/
 out-navfix/
 .workbuddy/
-resources/upscayl/

@@ -29,20 +29,21 @@ export type SearchSortFieldOption = "relevance" | SortFieldOption;
 export const PRIMARY_SORT_FIELDS: SortFieldOption[] = [
   "name",
   "modified_at",
+  "created_at",
   "byte_size",
   "long_edge",
   "duration",
 ];
 
 export const SECONDARY_SORT_FIELDS: SortFieldOption[] = [
-  "created_at",
   "rating",
   "color",
   "author",
 ];
 
 export const DEFAULT_SORT_FIELD: SortFieldOption = "name";
-export const DEFAULT_SORT_ORDER: SortDefinition["order"] = "asc";
+// 文件名带生成时间时，名称降序 = 最新在前。
+export const DEFAULT_SORT_ORDER: SortDefinition["order"] = "desc";
 
 export const SORT_ORDER_OPTIONS: readonly SortDefinition["order"][] = [
   "asc",

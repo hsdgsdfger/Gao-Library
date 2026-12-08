@@ -124,7 +124,7 @@ function createTab(id: string, location: WorkspaceNavLocation = { kind: "all" })
 
 export function createDefaultWorkspaceTabBrowseState(
   sortField: WorkspaceTabBrowseState["sortField"] = "name",
-  sortOrder: WorkspaceTabBrowseState["sortOrder"] = "asc",
+  sortOrder: WorkspaceTabBrowseState["sortOrder"] = "desc",
 ): WorkspaceTabBrowseState {
   const emptyRange = () => ({ min: "", max: "", exclude: false });
   return {
@@ -187,7 +187,7 @@ export function workspaceTabBrowseStateHasDiscoveryInput(
     filters.durationRange.min || filters.durationRange.max ||
     filters.longEdgeRange.min || filters.longEdgeRange.max ||
     state.sortField !== "name" ||
-    state.sortOrder !== "asc"
+    state.sortOrder !== "desc"
   );
 }
 

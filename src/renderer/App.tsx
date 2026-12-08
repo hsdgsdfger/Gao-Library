@@ -10293,7 +10293,7 @@ function AppInner() {
       longEdgeRange.min ||
       longEdgeRange.max ||
       sortField !== "name" ||
-      sortOrder !== "asc",
+      sortOrder !== "desc",
     );
     const skippedSignature = skipDiscoveryReloadSignatureRef.current;
     if (skippedSignature !== null) {
