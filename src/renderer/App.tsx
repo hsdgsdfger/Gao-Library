@@ -4710,6 +4710,52 @@ function AppInner() {
     }
   }, [navHistoryRef, selectionAnchorRef, setNavHistoryUi, syncActiveWorkspaceTabLocation]);
 
+  /**
+   * Serpent-viewer-nav: 查看器翻页以「整个浏览范围的全量 id 顺序」为准，而不是
+   * 只认已加载的 visibleAssets 页。原实现用 visibleAssets.findIndex 求 rank，
+   * 翻到已加载页末尾（previewIndex = length-1）或当前资产被移出列表
+   * （previewIndex = -1）时前后判断都为 false，导致明明后面还有图却切不动。
+   */
+  const stepPreview = useCallback(async (direction: "next" | "previous") => {
+    const current = previewAssetRef.current;
+    if (!current || !api || !library) return;
+    const ids = await fetchBrowseScopeAssetIds();
+    if (!ids || ids.length === 0) return;
+    const ordered = showTrash ? ids : shuffleBrowseItems(ids, shuffleSeed, true);
+    const rank = ordered.indexOf(current.assetId);
+    if (rank < 0) {
+      // 当前资产已不在浏览范围（被删除或筛选变化）：退化为已加载列表内步进。
+      const visibleRank = visibleAssets.findIndex((item) => item.assetId === current.assetId);
+      if (visibleRank < 0) return;
+      const fallbackTarget = visibleAssets[visibleRank + (direction === "next" ? 1 : -1)];
+      if (fallbackTarget) navigateAssetPreview(fallbackTarget);
+      return;
+    }
+    const targetRank = rank + (direction === "next" ? 1 : -1);
+    if (targetRank < 0 || targetRank >= ordered.length) return;
+    const targetId = ordered[targetRank]!;
+    const loaded = assetsRef.current.find((item) => item.assetId === targetId);
+    if (loaded) {
+      navigateAssetPreview(loaded);
+      return;
+    }
+    // 目标资产还没进入已加载页：按 id 直接取一份摘要再切换，避免卡在页边界。
+    const result = await api.listAssets({
+      libraryId: library.libraryId,
+      assetIds: [targetId],
+      recursive: true,
+    });
+    if (result.ok && result.value[0]) navigateAssetPreview(result.value[0]);
+  }, [
+    api,
+    fetchBrowseScopeAssetIds,
+    library,
+    navigateAssetPreview,
+    showTrash,
+    shuffleSeed,
+    visibleAssets,
+  ]);
+
   const mediaPlayback = useMediaPlayback({
     api: api ?? null,
     libraryId: library?.libraryId ?? null,
@@ -13314,11 +13360,7 @@ function AppInner() {
         if (previous || next) {
           event.preventDefault();
           event.stopImmediatePropagation();
-          if (previous && previewIndex > 0) {
-            navigateAssetPreview(visibleAssets[previewIndex - 1]!);
-          } else if (next && previewIndex >= 0 && previewIndex < visibleAssets.length - 1) {
-            navigateAssetPreview(visibleAssets[previewIndex + 1]!);
-          }
+          void stepPreview(next ? "next" : "previous");
         }
         return;
       }
@@ -13361,6 +13403,7 @@ function AppInner() {
     openAssetPreview,
     restoreDialog,
     selectedAsset,
+    stepPreview,
     visibleAssets,
   ]);
 
@@ -13371,21 +13414,18 @@ function AppInner() {
     if (!shellBridge?.onSwipe) return;
     return shellBridge.onSwipe((direction) => {
       if (direction === "left") {
-        if (previewIndex >= 0 && previewIndex < visibleAssets.length - 1) {
-          navigateAssetPreview(visibleAssets[previewIndex + 1]!);
-        }
+        void stepPreview("next");
         return;
       }
       if (direction === "right") {
-        if (previewIndex > 0) {
-          navigateAssetPreview(visibleAssets[previewIndex - 1]!);
-        }
+        void stepPreview("previous");
       }
     });
   }, [
     navigateAssetPreview,
     previewAsset,
     previewIndex,
+    stepPreview,
     visibleAssets,
   ]);
 
@@ -17118,16 +17158,8 @@ function AppInner() {
               setAppSettingsCategory("network");
               setAppSettingsOpen(true);
             }}
-            onNext={
-              previewIndex >= 0 && previewIndex < visibleAssets.length - 1
-                ? () => navigateAssetPreview(visibleAssets[previewIndex + 1]!)
-                : undefined
-            }
-            onPrevious={
-              previewIndex > 0
-                ? () => navigateAssetPreview(visibleAssets[previewIndex - 1]!)
-                : undefined
-            }
+            onNext={previewAsset ? () => { void stepPreview("next"); } : undefined}
+            onPrevious={previewAsset ? () => { void stepPreview("previous"); } : undefined}
             pluginApi={(window as RendererWindow).serpent?.plugins}
             pluginContributionRefreshKey={pluginContributionRefreshKey}
           />

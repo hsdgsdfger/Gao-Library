@@ -61,7 +61,7 @@ export interface ToastSnapshot {
   closingIds: readonly number[];
 }
 
-export const TOAST_NOTICE_DURATION_MS = 5_000;
+export const TOAST_NOTICE_DURATION_MS = 800;
 export const TOAST_WARNING_DURATION_MS = 10_000;
 export const TOAST_ERROR_DURATION_MS = 10_000;
 export const TOAST_EXIT_DURATION_MS = 180;
