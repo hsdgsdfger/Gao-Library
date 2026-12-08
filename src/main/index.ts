@@ -220,6 +220,8 @@ import {
   NETWORK_RESOLVE_ONLINE_LINK_PREVIEW_CHANNEL,
   NETWORK_RESOLVE_EMBED_FRAME_URL_CHANNEL,
 } from '../shared/protocol/channels';
+import { upscaleRequestSchema } from '../shared/upscale';
+import { upscaleAssets } from './image-upscale';
 import { OnlineEmbedHostServer } from './online-embed-host';
 import { extractOnlineLinkFromClipboard } from '../shared/online-assets';
 import {
@@ -306,6 +308,7 @@ import {
   LIBRARY_LIFECYCLE_CHANNEL,
   LIBRARY_CHANGED_CHANNEL,
   LIBRARY_REQUEST_CHANNEL,
+  UPSCALE_ASSETS_CHANNEL,
   PROGRESS_CHANNEL,
   AI_PROGRESS_CHANNEL,
   AI_COMPLETED_CHANNEL,
@@ -7509,6 +7512,26 @@ async function startApplication(): Promise<void> {
     return handleLibraryRequest(input, {
       consumerId: performanceConsumerIdForWindow(event.sender.id),
     });
+  });
+
+  // 宿主内置图像超分：逐张放大并覆盖原文件，不弹确认。
+  ipcMain.handle(UPSCALE_ASSETS_CHANNEL, async (event, input: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { ok: false, error: createPublicError("INTERNAL_ERROR") };
+    }
+    try {
+      const request = upscaleRequestSchema.parse(input);
+      if (!workerClient) throw new Error("Library Worker 尚未就绪。");
+      return await upscaleAssets({ worker: workerClient, request });
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: "UPSCALE_FAILED",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
   });
 
   ipcMain.on(ASSET_NATIVE_DRAG_CHANNEL, (event, input: unknown) => {

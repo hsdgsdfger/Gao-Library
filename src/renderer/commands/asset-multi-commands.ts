@@ -44,6 +44,8 @@ export interface AssetMultiCommandActions {
   readonly deletePermanent: (assetIds: string[]) => void;
   readonly clearSelection: () => void;
   readonly aiAnalyze?: (assetIds: string[]) => void;
+  /** 宿主内置超分：逐张放大并覆盖原文件（无确认）。 */
+  readonly upscale?: (assetIds: string[], scale?: 1 | 2 | 4) => void;
   readonly clearAiContent?: (assetIds: string[]) => void;
   /**
    * Serpent-d7acfa：多选里的文件夹「设置图标」与「忽略」。外观由菜单里的
@@ -179,6 +181,42 @@ export const assetMultiCommandDefinitions: readonly AssetMultiCommandDefinition[
       group: 'metadata',
       visible: (ctx) => !ctx.trashedAll,
       run: (ctx) => ctx.actions.clearAiContent?.([...ctx.selectedAssetIds]),
+    },
+    {
+      id: 'assets.upscale.1x',
+      title: (ctx) =>
+        t(ctx, 'command.assets.upscale1x', { count: ctx.availableAssetIds.length }),
+      group: 'metadata',
+      visible: (ctx) => !ctx.trashedAll && ctx.actions.upscale !== undefined,
+      disabledReason: (ctx) =>
+        ctx.availableAssetIds.length === 0
+          ? t(ctx, 'command.reason.unavailable')
+          : null,
+      run: (ctx) => ctx.actions.upscale?.([...ctx.availableAssetIds], 1),
+    },
+    {
+      id: 'assets.upscale.2x',
+      title: (ctx) =>
+        t(ctx, 'command.assets.upscale2x', { count: ctx.availableAssetIds.length }),
+      group: 'metadata',
+      visible: (ctx) => !ctx.trashedAll && ctx.actions.upscale !== undefined,
+      disabledReason: (ctx) =>
+        ctx.availableAssetIds.length === 0
+          ? t(ctx, 'command.reason.unavailable')
+          : null,
+      run: (ctx) => ctx.actions.upscale?.([...ctx.availableAssetIds], 2),
+    },
+    {
+      id: 'assets.upscale.4x',
+      title: (ctx) =>
+        t(ctx, 'command.assets.upscale4x', { count: ctx.availableAssetIds.length }),
+      group: 'metadata',
+      visible: (ctx) => !ctx.trashedAll && ctx.actions.upscale !== undefined,
+      disabledReason: (ctx) =>
+        ctx.availableAssetIds.length === 0
+          ? t(ctx, 'command.reason.unavailable')
+          : null,
+      run: (ctx) => ctx.actions.upscale?.([...ctx.availableAssetIds], 4),
     },
     // ---- 组织 ----
     {

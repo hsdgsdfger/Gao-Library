@@ -14194,6 +14194,37 @@ function AppInner() {
     }
   }
 
+  /** 宿主内置超分：逐张放大并覆盖原图，无确认。 */
+  async function handleUpscaleAssets(assetIds: string[], scale: 1 | 2 | 4 = 4) {
+    if (!api || !library || assetIds.length === 0) return;
+    setNotice(t("toast.upscaleRunning", { count: String(assetIds.length) }));
+    try {
+      const result = await api.upscaleAssets({
+        libraryId: library.libraryId,
+        assetIds,
+        scale,
+        model: "standard",
+      });
+      if (!result.ok) {
+        setError(toMessage(result.error, t("toast.upscaleFailed"), locale));
+        return;
+      }
+      const { succeeded, total, failed } = result.value;
+      setNotice(
+        failed.length > 0
+          ? t("toast.upscalePartial", {
+              succeeded: String(succeeded),
+              total: String(total),
+              failed: String(failed.length),
+            })
+          : t("toast.upscaleDone", { count: String(succeeded) }),
+      );
+      await reloadCurrentContent();
+    } catch (error) {
+      setError(toMessage(error, t("toast.upscaleFailed"), locale));
+    }
+  }
+
   async function handleClearAiContent(assetIds: string[]) {
     if (!api || !library || assetIds.length === 0) return;
     // Product brief: batch clear requires confirmation (UI gate; worker only
@@ -18393,6 +18424,7 @@ function AppInner() {
         onOpenOnlineOriginalUrl={(assetId) => void handleOpenOnlineOriginalUrl(assetId)}
         onRefreshOnlineAsset={(assetId) => void handleRefreshOnlineAsset(assetId)}
         onClearAiContent={(assetIds) => { void handleClearAiContent(assetIds); }}
+        onUpscaleAssets={(assetIds, scale) => { void handleUpscaleAssets(assetIds, scale); }}
         canAnalyze={
           aiAnalyzeConnectionReady(effectiveLibraryAiHasKey, aiConnectionState) && !aiAnalyzing
         }

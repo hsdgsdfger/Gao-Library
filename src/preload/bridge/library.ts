@@ -36,11 +36,13 @@ import {
   AI_PROGRESS_CHANNEL,
   AI_COMPLETED_CHANNEL,
   AI_CLEARED_CHANNEL,
+  UPSCALE_ASSETS_CHANNEL,
 } from '../../shared/protocol/channels';
+import type { UpscaleResult } from '../../shared/upscale';
 import { parseNativeDragReadinessEvent } from '../../shared/native-drag-readiness';
 import type { NativeDragReadinessEvent } from '../../shared/native-drag-readiness';
 import { sendNativeAssetDrag, sendNativeAssetDragPrime } from '../native-asset-drag';
-import type { PublicErrorReason } from '../../shared/protocol/errors';
+import type { PublicError, PublicErrorReason } from '../../shared/protocol/errors';
 import {
   parseRendererLifecycleEvent,
   parseThumbnailEvent,
@@ -778,6 +780,20 @@ export const library: SerpentLibraryApi = Object.freeze({
     if (!result.ok) return failure(result);
     if (result.type !== 'asset.list') throw new Error('Unexpected list-assets response.');
     return { ok: true, value: result.assets };
+  },
+
+  /** 宿主内置超分：逐张放大并覆盖原文件（无确认）。 */
+  async upscaleAssets(input: {
+    libraryId: string;
+    assetIds: string[];
+    scale?: 1 | 2 | 4;
+    model?: 'standard' | 'digital-art';
+  }): Promise<LibraryApiResult<UpscaleResult>> {
+    const result = await ipcRenderer.invoke(UPSCALE_ASSETS_CHANNEL, input) as
+      | { ok: true }
+      | { ok: false; error: { code: string; message: string } };
+    if (!result.ok) return { ok: false, error: result.error as PublicError };
+    return { ok: true, value: result as UpscaleResult };
   },
 
   async createImageSequence({ libraryId, assetIds, fps }: { libraryId: string; assetIds: string[]; fps: number }): Promise<LibraryApiResult<AssetSummary>> {

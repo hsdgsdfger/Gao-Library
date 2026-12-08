@@ -1,4 +1,5 @@
 import type { EmbeddingInstallProgress } from "./embedding/install-progress";
+import type { UpscaleResult } from './upscale';
 import type { EmbeddingGemmaTier, EmbeddingIndexSnapshot, EmbeddingModelSummary, SemanticSearchModelId } from './embedding/profile';
 import type { EmbeddingHttpAdapter, EmbeddingServiceDestination, EmbeddingProbeFailure, EmbeddingTextStatus } from './embedding/http-service';
 import type { EmbeddingModality } from './embedding/modalities';
@@ -488,6 +489,9 @@ export interface SerpentLibraryApi {
       failedCount: number;
     }>
   >;
+  /** 宿主内置超分：逐张放大并覆盖原文件（无确认）。 */
+  upscaleAssets(input: { libraryId: string; assetIds: string[]; scale?: 1 | 2 | 4; model?: 'standard' | 'digital-art' }): Promise<LibraryApiResult<UpscaleResult>>;
+
   listAssets(input: {
     libraryId: string;
     folderId?: string;

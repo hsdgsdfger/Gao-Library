@@ -418,6 +418,8 @@ interface AssetContextMenuProps {
   onPermanentDelete: (assetIds: string[]) => void;
   onRelink: (assetId: string) => void;
   onAnalyze: (assetId: string, batchIds?: readonly string[]) => void;
+  /** 宿主内置超分：逐张放大并覆盖原文件（无确认）。 */
+  onUpscaleAssets?: (assetIds: string[], scale?: 1 | 2 | 4) => void;
   onClearAiContent: (assetIds: string[]) => void;
   canAnalyze: boolean;
   /** Serpent-rsbt: show link-off on AI analyze when connection is unavailable. */
@@ -530,6 +532,7 @@ export function AssetContextMenu(props: AssetContextMenuProps) {
     onRelink,
     onAnalyze,
     onClearAiContent,
+    onUpscaleAssets,
     canAnalyze,
     aiDisconnected,
     onClearSelection,
@@ -1746,6 +1749,7 @@ export function AssetContextMenu(props: AssetContextMenuProps) {
                   onAnalyze(primary, assetIds);
                 },
                 clearAiContent: onClearAiContent,
+                upscale: onUpscaleAssets,
                 setFolderAppearance: (targets, appearance) => {
                   for (const target of targets) {
                     onSetEntityAppearance(
@@ -1934,6 +1938,23 @@ export function AssetContextMenu(props: AssetContextMenuProps) {
                     onAction={() => runMultiCommand("assets.clear-ai-content")}
                   />
                 )}
+                <ContextMenuSubmenu
+                  icon={<Icon name="smart" size={14} />}
+                  label={t("command.assets.upscale", { count: targetAssetIds.length })}
+                >
+                  <ContextMenuItem
+                    label={t("command.assets.upscale1x")}
+                    onAction={() => runMultiCommand("assets.upscale.1x")}
+                  />
+                  <ContextMenuItem
+                    label={t("command.assets.upscale2x")}
+                    onAction={() => runMultiCommand("assets.upscale.2x")}
+                  />
+                  <ContextMenuItem
+                    label={t("command.assets.upscale4x")}
+                    onAction={() => runMultiCommand("assets.upscale.4x")}
+                  />
+                </ContextMenuSubmenu>
               </ContextMenuSection>
             )}
             {pluginItemsOutsideHostGroups(pluginAssetMenuPlacement).length > 0 && (
@@ -2214,6 +2235,7 @@ export function AssetContextMenu(props: AssetContextMenuProps) {
                 rename: onRenameAssetFile,
                 aiAnalyze: onAnalyze,
                 clearAiContent: onClearAiContent,
+                upscale: onUpscaleAssets,
                 moveToTrash: onTrash,
                 deleteFromDisk: onDeleteFromDisk,
                 moveToFolder: onMoveToFolder,
@@ -2677,6 +2699,23 @@ export function AssetContextMenu(props: AssetContextMenuProps) {
                       onAction={() => runAssetCommand("asset.clear-ai-content")}
                     />
                   )}
+                  <ContextMenuSubmenu
+                    icon={<Icon name="smart" size={14} />}
+                    label={t("command.asset.upscale")}
+                  >
+                    <ContextMenuItem
+                      label={t("command.asset.upscale1x")}
+                      onAction={() => runAssetCommand("asset.upscale.1x")}
+                    />
+                    <ContextMenuItem
+                      label={t("command.asset.upscale2x")}
+                      onAction={() => runAssetCommand("asset.upscale.2x")}
+                    />
+                    <ContextMenuItem
+                      label={t("command.asset.upscale4x")}
+                      onAction={() => runAssetCommand("asset.upscale.4x")}
+                    />
+                  </ContextMenuSubmenu>
                   <PluginMenuItems
                     items={pluginItemsForHostGroup(pluginAssetMenuPlacement, "metadata", "after")}
                     onRun={(item) => runPluginCommand(item, { assetIds: [assetId] })}

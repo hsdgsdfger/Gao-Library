@@ -30,6 +30,8 @@ export interface AssetCommandActions {
   readonly copyFilePath: (assetId: string) => void;
   readonly rename: (assetId: string) => void;
   readonly aiAnalyze: (assetId: string) => void;
+  /** 宿主内置超分：逐张放大并覆盖原文件（无确认）。 */
+  readonly upscale?: (assetIds: string[], scale?: 1 | 2 | 4) => void;
   readonly clearAiContent?: (assetIds: string[]) => void;
   readonly moveToTrash: (assetIds: string[]) => void;
   readonly deleteFromDisk: (assetIds: string[]) => void;
@@ -271,6 +273,30 @@ export const assetCommandDefinitions: readonly AssetCommandDefinition[] = [
     disabledReason: (ctx) =>
       !ctx.assetAvailable ? t(ctx, 'command.reason.unavailable') : null,
     run: (ctx) => withPrimaryAsset(ctx, (id) => ctx.actions.aiAnalyze(id)),
+  },
+  {
+    id: 'asset.upscale.1x',
+    title: (ctx) => t(ctx, 'command.asset.upscale1x'),
+    group: 'metadata',
+    visible: (ctx) => !ctx.assetDeleted && ctx.actions.upscale !== undefined,
+    disabledReason: unavailableReason,
+    run: (ctx) => withPrimaryAsset(ctx, (id) => ctx.actions.upscale?.([id], 1)),
+  },
+  {
+    id: 'asset.upscale.2x',
+    title: (ctx) => t(ctx, 'command.asset.upscale2x'),
+    group: 'metadata',
+    visible: (ctx) => !ctx.assetDeleted && ctx.actions.upscale !== undefined,
+    disabledReason: unavailableReason,
+    run: (ctx) => withPrimaryAsset(ctx, (id) => ctx.actions.upscale?.([id], 2)),
+  },
+  {
+    id: 'asset.upscale.4x',
+    title: (ctx) => t(ctx, 'command.asset.upscale4x'),
+    group: 'metadata',
+    visible: (ctx) => !ctx.assetDeleted && ctx.actions.upscale !== undefined,
+    disabledReason: unavailableReason,
+    run: (ctx) => withPrimaryAsset(ctx, (id) => ctx.actions.upscale?.([id], 4)),
   },
   {
     id: 'asset.clear-ai-content',

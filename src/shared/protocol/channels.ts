@@ -1,4 +1,6 @@
 export const LIBRARY_REQUEST_CHANNEL = 'serpent:library:request' as const;
+/** Renderer → Main: host-native image upscaling (Upscayl); replaces originals in place. */
+export const UPSCALE_ASSETS_CHANNEL = 'serpent:upscale:assets' as const;
 /** Renderer → Main: start an OS file drag during dragstart. */
 export const ASSET_NATIVE_DRAG_CHANNEL = 'serpent:asset:native-drag' as const;
 /** Renderer → Main: warm drag paths before dragstart, without waiting. */
