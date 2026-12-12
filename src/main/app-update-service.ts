@@ -37,6 +37,13 @@ export const SERPENT_GITHUB_RELEASES_URL =
 
 const GITHUB_RELEASE_API_URL =
   `https://api.github.com/repos/${SERPENT_GITHUB_REPOSITORY}/releases/latest`;
+
+/**
+ * 本地定制版硬开关：彻底断开上游自动更新。
+ * 上游每次发版都会整包覆盖安装目录，把内置超分、排序、通知时长等本地定制
+ * 全部冲掉，因此检查与安装两条路径都直接短路，不向 dolag233/Serpent 发任何请求。
+ */
+export const APP_UPDATE_DISABLED = true;
 const MAX_RELEASE_NOTES_LENGTH = 12_000;
 const MAX_RELEASE_META_LENGTH = 64 * 1024;
 const RELEASE_META_ASSET_NAME = 'release-meta.json';
@@ -570,6 +577,16 @@ export class AppUpdateService {
       executablePath: this.#options.executablePath,
       environment: this.#options.environment,
     });
+    if (APP_UPDATE_DISABLED) {
+      // 不联网、不解析上游 release，直接报告"已是最新"，界面无需改动。
+      return {
+        ok: true,
+        status: 'up-to-date',
+        currentVersion: this.#options.currentVersion,
+        latestVersion: this.#options.currentVersion,
+        distribution,
+      };
+    }
     if (distribution === 'development') {
       return {
         ok: true,
@@ -668,6 +685,7 @@ export class AppUpdateService {
   }
 
   async downloadAndInstall(): Promise<AppUpdateInstallResult> {
+    if (APP_UPDATE_DISABLED) return installResultError('not-available');
     if (this.#busy) return installResultError('busy');
     this.#busy = true;
     this.#downloadAbort = new AbortController();
