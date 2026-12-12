@@ -252,6 +252,11 @@ export const importConflictPlanSchema = z.strictObject({
       existingDisplayName: safeDisplayName.optional(),
       existingAssetId: nonBlankString.optional(),
       existingThumbnailArtifactId: nonBlankString.optional(),
+      /**
+       * Revision to draw the existing asset from directly when it has no
+       * thumbnail artifact (small images), same route as the browse grid.
+       */
+      existingPreviewRevisionId: nonBlankString.optional(),
     }),
   ).max(8),
 });
@@ -290,6 +295,8 @@ export const automationImportPlanSchema = z.strictObject({
 export type AutomationImportPlan = z.infer<typeof automationImportPlanSchema>;
 
 export const importCompletionSchema = z.strictObject({
+  /** Opaque, short-lived handle for removing newly imported managed assets. */
+  undoToken: nonBlankString.optional(),
   pasteAction: z.enum(['copy', 'move', 'noop']).optional(),
   sourceRetainedCount: z.number().int().nonnegative().optional(),
   importedCount: z.number().int().nonnegative(),
@@ -301,6 +308,17 @@ export const importCompletionSchema = z.strictObject({
 });
 
 export type ImportCompletion = z.infer<typeof importCompletionSchema>;
+
+export const importSpaceShortagePlanSchema = z.strictObject({
+  availableBytes: z.number().int().nonnegative(),
+  importFirstCount: z.number().int().nonnegative(),
+  libraryId: nonBlankString,
+  requiredBytes: z.number().int().nonnegative(),
+  spaceImportId: nonBlankString,
+  totalFiles: z.number().int().nonnegative(),
+});
+
+export type ImportSpaceShortagePlan = z.infer<typeof importSpaceShortagePlanSchema>;
 
 export const eagleImportResultSchema = z.strictObject({
   sourceDisplayName: safeDisplayName,
@@ -759,6 +777,13 @@ export const duplicateAssetItemSchema = z.strictObject({
   createdAt: nonBlankString,
   modifiedAt: nonBlankString,
   thumbnailArtifactId: nonBlankString.nullable(),
+  /**
+   * Small images are shown straight from the original file and never get a
+   * thumbnail artifact. The browse grid reads `previewKind` / `previewRevisionId`
+   * for that; the duplicate list needs the same pair to draw them too.
+   */
+  previewKind: z.literal('source').optional(),
+  previewRevisionId: nonBlankString.optional(),
   rating: z.number().int().min(0).max(5).default(0),
   favorite: z.boolean().default(false),
   tagCount: z.number().int().nonnegative().default(0),
@@ -940,6 +965,31 @@ const assetOperationSuccessSchemas = [
   }),
   z.strictObject({
     ok: z.literal(true),
+    type: z.literal('plugin.asset-data.value'),
+    libraryId: nonBlankString,
+    value: z.unknown().nullable(),
+    updatedAt: nonBlankString.nullable(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('plugin.asset-data.written'),
+    libraryId: nonBlankString,
+    updatedAt: nonBlankString,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('plugin.asset-data.deleted'),
+    libraryId: nonBlankString,
+    deleted: z.boolean(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('plugin.asset-data.keys'),
+    libraryId: nonBlankString,
+    keys: z.array(nonBlankString),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     type: z.literal('folder.created'),
     folder: managedFolderSummarySchema,
     historyEntryId: nonBlankString.optional(),
@@ -1081,6 +1131,14 @@ const assetOperationSuccessSchemas = [
   }),
   z.strictObject({
     ok: z.literal(true),
+    type: z.literal('linked-folder.managed-moved'),
+    folderId: nonBlankString,
+    linkedFolderId: nonBlankString,
+    relativePath: portableRelativePathSchema,
+    movedAssetCount: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     type: z.literal('asset.list'),
     assets: z.array(assetSummarySchema),
   }),
@@ -1114,6 +1172,22 @@ const assetOperationSuccessSchemas = [
     ok: z.literal(true),
     type: z.literal('asset.import.source-failure'),
     plan: importSourceFailurePlanSchema,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('asset.import.space-required'),
+    plan: importSpaceShortagePlanSchema,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('asset.import.space-cancelled'),
+    spaceImportId: nonBlankString,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('asset.import.undone'),
+    deletedCount: z.number().int().nonnegative(),
+    removedFolderCount: z.number().int().nonnegative(),
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -1151,6 +1225,30 @@ const assetOperationSuccessSchemas = [
     ok: z.literal(true),
     type: z.literal('linked-folder.relinked'),
     linkedFolder: linkedFolderSummarySchema,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('linked-folder.relink-batch.preview'),
+    cancelled: z.boolean(),
+    newBaseDir: nonBlankString.nullable(),
+    items: z.array(
+      z.strictObject({
+        folderId: nonBlankString,
+        displayName: nonBlankString,
+        oldPath: nonBlankString,
+        candidatePath: nonBlankString,
+        matched: z.boolean(),
+      }),
+    ),
+    matchedCount: z.number().int().nonnegative(),
+    unmatchedCount: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('linked-folder.relink-batch.applied'),
+    relinkedFolders: z.array(linkedFolderSummarySchema),
+    relinkedCount: z.number().int().nonnegative(),
+    failedCount: z.number().int().nonnegative(),
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -1695,7 +1793,14 @@ const assetOperationSuccessSchemas = [
     ok: z.literal(true),
     type: z.literal('asset.deleted-from-disk'),
     deletedCount: z.number().int().nonnegative(),
+    failedCount: z.number().int().nonnegative(),
+    failures: z.array(z.strictObject({
+      assetId: nonBlankString,
+      reason: publicErrorReasonSchema,
+    })),
     semanticCleanupPending: z.boolean().optional(),
+  }).refine((result) => result.failedCount === result.failures.length, {
+    message: 'failedCount must match failures length.',
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -2328,7 +2433,26 @@ const workerSuccessResultSchema = z.discriminatedUnion('type', [
       libraryId: nonBlankString,
       displayName: nonBlankString,
       directoryName: nonBlankString,
+      totalBytes: z.number().nonnegative().optional(),
+      fileCount: z.number().int().nonnegative().optional(),
     })),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('sync.open-remote-library.preflight'),
+    canceled: z.boolean(),
+    selectedParentPath: z.string().optional(),
+    targetDirectoryPath: z.string().optional(),
+    targetNonEmpty: z.boolean().optional(),
+    existingEntryCount: z.number().int().nonnegative().optional(),
+    freeBytes: z.number().nonnegative().optional(),
+    requiredBytes: z.number().nonnegative().optional(),
+    insufficientSpace: z.boolean().optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('sync.open-remote-library.canceled'),
+    libraryId: nonBlankString,
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -2605,6 +2729,14 @@ const rendererSuccessResultSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     ok: z.literal(true),
+    type: z.literal('library.recent-relinked'),
+    cancelled: z.boolean(),
+    oldPath: nonBlankString,
+    newPath: nonBlankString.nullable(),
+    libraries: recentLibraryListSchema,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     type: z.literal('library.opened'),
     library: rendererLibrarySummarySchema,
   }),
@@ -2808,7 +2940,26 @@ const rendererSuccessResultSchema = z.discriminatedUnion('type', [
       libraryId: nonBlankString,
       displayName: nonBlankString,
       directoryName: nonBlankString,
+      totalBytes: z.number().nonnegative().optional(),
+      fileCount: z.number().int().nonnegative().optional(),
     })),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('sync.open-remote-library.preflight'),
+    canceled: z.boolean(),
+    selectedParentPath: z.string().optional(),
+    targetDirectoryPath: z.string().optional(),
+    targetNonEmpty: z.boolean().optional(),
+    existingEntryCount: z.number().int().nonnegative().optional(),
+    freeBytes: z.number().nonnegative().optional(),
+    requiredBytes: z.number().nonnegative().optional(),
+    insufficientSpace: z.boolean().optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('sync.open-remote-library.canceled'),
+    libraryId: nonBlankString,
   }),
   z.strictObject({
     ok: z.literal(true),

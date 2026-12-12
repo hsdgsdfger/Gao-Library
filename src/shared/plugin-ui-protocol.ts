@@ -4,7 +4,9 @@ const requestIdSchema = z.string().min(1).max(128);
 const contributionIdSchema = z.string().min(1).max(255);
 const instanceIdSchema = z.string().min(1).max(255);
 const commandIdSchema = z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9._-]{0,63}$/u);
-const storageKeySchema = z.string().min(1).max(128).regex(/^[a-z0-9][a-z0-9._-]{0,126}[a-z0-9]$/u);
+const documentIdSchema = z.string().min(1).max(128).regex(/^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/u);
+const assetDataKeySchema = z.string().min(1).max(128).regex(/^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/u);
+const assetIdSchema = z.string().min(1).max(255);
 
 const pluginUiCommandContextSchema = z.strictObject({
   assetIds: z.array(z.string().min(1).max(255)).max(10_000).optional(),
@@ -28,6 +30,29 @@ export const pluginUiStorageValueSchema = z.unknown().refine((value) => {
   return serialized !== undefined && new TextEncoder().encode(serialized).length <= 64 * 1024;
 }, 'Plugin UI storage values must be bounded JSON data.');
 
+export const PLUGIN_UI_STRUCTURED_VALUE_MAX_BYTES = 64 * 1024 * 1024;
+export const PLUGIN_UI_RPC_MAX_BYTES = 512 * 1024 * 1024;
+
+export const pluginUiStructuredValueSchema = z.unknown().refine((value) => {
+  if (value === undefined) return false;
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized !== undefined && serialized.length <= PLUGIN_UI_STRUCTURED_VALUE_MAX_BYTES;
+  } catch {
+    return false;
+  }
+}, 'Plugin UI document/asset values must be JSON-serializable data within 64 MiB.');
+
+export const pluginUiRpcPayloadSchema = z.unknown().refine((value) => {
+  if (value === undefined) return false;
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized !== undefined && serialized.length <= PLUGIN_UI_RPC_MAX_BYTES;
+  } catch {
+    return false;
+  }
+}, 'Plugin UI RPC payloads must be JSON-serializable data within 512 MiB.');
+
 /**
  * Host-managed plugin view contract (Serpent-ex46.7).
  *
@@ -42,6 +67,8 @@ export const PLUGIN_UI_VIEW_TYPES = [
   'inspector',
   'workspace',
   'viewer-overlay',
+  'format-viewer',
+  'hover-preview',
   'settings-page',
   'settings-detail',
   'dialog',
@@ -58,7 +85,7 @@ export const pluginUiViewScopeSchema = z.enum(PLUGIN_UI_VIEW_SCOPES);
 export const pluginUiViewStateSchema = z.unknown().refine((value) => {
   if (!isJsonValue(value)) return false;
   const serialized = JSON.stringify(value);
-  return serialized !== undefined && new TextEncoder().encode(serialized).length <= 16 * 1024;
+  return serialized !== undefined && new TextEncoder().encode(serialized).length <= 64 * 1024;
 }, 'Plugin view state must be bounded JSON data.');
 
 export const pluginUiIframeMessageSchema = z.discriminatedUnion('type', [
@@ -75,17 +102,71 @@ export const pluginUiIframeMessageSchema = z.discriminatedUnion('type', [
     requestId: requestIdSchema,
     commandId: commandIdSchema,
     context: pluginUiCommandContextSchema.default({}),
+    input: pluginUiRpcPayloadSchema.optional(),
   }),
   z.strictObject({
     type: z.literal('plugin-ui.storage.get'),
     requestId: requestIdSchema,
-    key: storageKeySchema,
+    key: z.string().min(1).max(128).regex(/^[a-z0-9][a-z0-9._-]{0,126}[a-z0-9]$/u),
   }),
   z.strictObject({
     type: z.literal('plugin-ui.storage.set'),
     requestId: requestIdSchema,
-    key: storageKeySchema,
+    key: z.string().min(1).max(128).regex(/^[a-z0-9][a-z0-9._-]{0,126}[a-z0-9]$/u),
     value: pluginUiStorageValueSchema,
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.document.read'),
+    requestId: requestIdSchema,
+    documentId: documentIdSchema,
+    scope: z.enum(['library', 'user']).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.document.write'),
+    requestId: requestIdSchema,
+    documentId: documentIdSchema,
+    value: pluginUiStructuredValueSchema,
+    scope: z.enum(['library', 'user']).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.document.delete'),
+    requestId: requestIdSchema,
+    documentId: documentIdSchema,
+    scope: z.enum(['library', 'user']).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.document.list'),
+    requestId: requestIdSchema,
+    scope: z.enum(['library', 'user']).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.asset-data.get'),
+    requestId: requestIdSchema,
+    assetId: assetIdSchema,
+    key: assetDataKeySchema,
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.asset-data.set'),
+    requestId: requestIdSchema,
+    assetId: assetIdSchema,
+    key: assetDataKeySchema,
+    value: pluginUiStructuredValueSchema,
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.asset-data.delete'),
+    requestId: requestIdSchema,
+    assetId: assetIdSchema,
+    key: assetDataKeySchema,
+  }),
+  z.strictObject({
+    type: z.literal('plugin-ui.asset-data.list'),
+    requestId: requestIdSchema,
+    assetId: assetIdSchema,
+  }),
+  /** View reports dynamic content height so surfaces such as Inspector auto-fit. */
+  z.strictObject({
+    type: z.literal('plugin-ui.view-content-size'),
+    height: z.number().int().min(48).max(1_600),
   }),
   /**
    * Dialog-only: the plugin dialog completed and hands its JSON result back to
@@ -105,11 +186,42 @@ export const pluginUiIframeMessageSchema = z.discriminatedUnion('type', [
     width: z.number().int().nonnegative().max(4_000),
     height: z.number().int().positive().max(4_000),
   }),
+  /** View reports unsaved changes so the host can display `*` and confirm before leaving. */
+  z.strictObject({
+    type: z.literal('plugin-ui.dirty-state'),
+    dirty: z.boolean(),
+    label: z.string().min(1).max(255).optional(),
+  }),
+  /** View replies to `plugin-ui.request-save` with whether saving succeeded. */
+  z.strictObject({
+    type: z.literal('plugin-ui.save-result'),
+    requestId: requestIdSchema,
+    ok: z.boolean(),
+  }),
+  /** View asks the Host to toggle the main left/right side panels (`Ctrl+B` / `Cmd+B`). */
+  z.strictObject({
+    type: z.literal('plugin-ui.toggle-side-panels'),
+  }),
+  /** View asks the Host to open Serpent Settings directly on this plugin's settings panel. */
+  z.strictObject({
+    type: z.literal('plugin-ui.open-plugin-settings'),
+    pluginId: z.string().min(1).max(255).optional(),
+  }),
+  /** View asks the Host to write a rendered PNG/image data URL to the system clipboard. */
+  z.strictObject({
+    type: z.literal('plugin-ui.copy-image-clipboard'),
+    dataUrl: z.string().startsWith('data:image/').max(128 * 1024 * 1024),
+  }),
+  /** View asks the Host to write plain text to the system clipboard (e.g. internal copy marker). */
+  z.strictObject({
+    type: z.literal('plugin-ui.write-text-clipboard'),
+    text: z.string().max(65_536),
+  }),
 ]);
 export type PluginUiIframeMessage = z.infer<typeof pluginUiIframeMessageSchema>;
 
 const pluginUiThemeTokenNameSchema = z.string().regex(
-  /^--(?:ui-[a-z0-9-]+|serpent-plugin-(?:ref|token)-[a-z][a-z0-9.-]*)$/u,
+  /^--(?:(?:ui|island)-[a-z0-9-]+|serpent-plugin-(?:ref|token)-[a-z][a-z0-9.-]*)$/u,
 );
 const pluginUiThemeTokensSchema = z.record(
   pluginUiThemeTokenNameSchema,
@@ -177,14 +289,23 @@ export const pluginUiHostMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('plugin-ui.command-result'),
     requestId: requestIdSchema,
     ok: z.boolean(),
+    data: pluginUiRpcPayloadSchema.optional(),
     errorCode: z.string().min(1).max(128).optional(),
   }),
   z.strictObject({
     type: z.literal('plugin-ui.storage.result'),
     requestId: requestIdSchema,
     ok: z.boolean(),
-    value: pluginUiStorageValueSchema.optional(),
+    value: pluginUiStructuredValueSchema.optional(),
+    deleted: z.boolean().optional(),
+    keys: z.array(z.string().min(1).max(128)).optional(),
+    documents: z.array(z.string().min(1).max(128)).optional(),
     errorCode: z.string().min(1).max(128).optional(),
+  }),
+  /** Host requests the plugin view to flush unsaved changes before leaving or closing. */
+  z.strictObject({
+    type: z.literal('plugin-ui.request-save'),
+    requestId: requestIdSchema,
   }),
 ]);
 export type PluginUiHostMessage = z.infer<typeof pluginUiHostMessageSchema>;

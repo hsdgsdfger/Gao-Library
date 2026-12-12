@@ -36,6 +36,13 @@ import { VIEWER_CHROME_TAB_INDEX } from "./viewer-focus-policy";
 import { applyViewerVolumeToMedia } from "./viewer-volume-preferences";
 import { loadVideoSeekJumpPreferences } from "./video-seek-jump-preferences";
 import { bindVerticalWheelSteps } from "./viewer-wheel-intent";
+import {
+  ViewerPositionReadout,
+  frameNumberAtTime,
+  useViewerPositionMode,
+  viewerPositionLabel,
+  type ViewerPositionMode,
+} from "./viewer-position-readout";
 import type { SerpentShellApi } from "../shared/external-url";
 import type { ViewerVideoShortcutAction } from "../shared/viewer-video-shortcuts";
 import {
@@ -59,6 +66,9 @@ export interface VideoPlayerControlsProps {
   onEnded?: () => void;
   /** Optional probe fps for editorial frame steps (falls back to 30). */
   frameRateFps?: number | null;
+  /** Parent viewer session may preserve readout mode across keyed media surfaces. */
+  positionMode?: ViewerPositionMode;
+  onPositionModeChange?: (mode: ViewerPositionMode) => void;
   isFullscreen?: boolean;
   /** Preloaded navigation surfaces must not start playback before promotion. */
   autoPlay?: boolean;
@@ -121,6 +131,8 @@ export function VideoPlayerControls({
   onPlaybackModeChange,
   onEnded,
   frameRateFps = null,
+  positionMode: positionModeOverride,
+  onPositionModeChange,
   isFullscreen = false,
   autoPlay = true,
   muted,
@@ -147,6 +159,11 @@ export function VideoPlayerControls({
   playbackHandleRef,
 }: VideoPlayerControlsProps) {
   const t = useT();
+  const [positionMode, togglePositionMode] = useViewerPositionMode(
+    "time",
+    positionModeOverride,
+    onPositionModeChange,
+  );
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   // Zoom/pan/fit mirrors the image viewer. Space remains playback; F remains
@@ -210,6 +227,8 @@ export function VideoPlayerControls({
     frameRateFpsRef.current = frameRateFps;
   }, [playbackRate, duration, frameRateFps]);
   const frameSeekGeneration = useRef(0);
+  const frameSeekInFlightRef = useRef<1 | -1 | null>(null);
+  const queuedFrameStepRef = useRef<1 | -1 | null>(null);
   const autoPlayRef = useRef(autoPlay);
   const userPausedRef = useRef(false);
   useEffect(() => {
@@ -238,44 +257,71 @@ export function VideoPlayerControls({
   const stepFrame = useCallback(async (direction: 1 | -1) => {
     const video = videoRef.current;
     if (!video) return;
+    // When holding D/F (key repeat), coalesce overlapping ticks in the same
+    // direction into a single queued step so the active seek finishes painting
+    // instead of cancelling itself before `seeked` fires.
+    if (frameSeekInFlightRef.current === direction) {
+      queuedFrameStepRef.current = direction;
+      return;
+    }
+    queuedFrameStepRef.current = null;
     const generation = ++frameSeekGeneration.current;
+    frameSeekInFlightRef.current = direction;
     userPausedRef.current = true;
     video.pause();
     setPaused(true);
-    const mediaDuration = video.duration || durationRef.current;
-    const frameStep = resolveFrameStepSeconds(frameRateFpsRef.current);
-    const start = video.currentTime;
-    // HTMLVideoElement often snaps to the nearest keyframe. Advance by
-    // additional frame increments until the clock moves enough to paint a
-    // new frame — otherwise D/F feel broken on typical GOP-encoded MP4s.
-    let multiple = 1;
-    for (let attempt = 0; attempt < 48; attempt += 1) {
-      if (generation !== frameSeekGeneration.current) return;
-      const target = nextFrameSeekTime(
-        start,
-        mediaDuration,
-        direction,
-        frameStep * multiple,
-      );
-      if (Math.abs(target - start) < 1e-4) {
-        setCurrentTime(start);
-        return;
+    let activeDirection: 1 | -1 | null = direction;
+    try {
+      while (activeDirection !== null) {
+        const mediaDuration = video.duration || durationRef.current;
+        const frameStep = resolveFrameStepSeconds(frameRateFpsRef.current);
+        const start = video.currentTime;
+        // HTMLVideoElement often snaps to the nearest keyframe. Advance by
+        // additional frame increments until the clock moves enough to paint a
+        // new frame — otherwise D/F feel broken on typical GOP-encoded MP4s.
+        let multiple = 1;
+        let stepped = false;
+        for (let attempt = 0; attempt < 48; attempt += 1) {
+          if (generation !== frameSeekGeneration.current) return;
+          const target = nextFrameSeekTime(
+            start,
+            mediaDuration,
+            activeDirection,
+            frameStep * multiple,
+          );
+          if (Math.abs(target - start) < 1e-4) {
+            setCurrentTime(start);
+            stepped = true;
+            break;
+          }
+          video.currentTime = target;
+          await waitForVideoSeeked(video);
+          if (generation !== frameSeekGeneration.current) return;
+          const moved = Math.abs(video.currentTime - start);
+          if (
+            moved >= frameStep * 0.45 ||
+            video.currentTime <= 1e-4 ||
+            video.currentTime >= mediaDuration - 1e-3
+          ) {
+            setCurrentTime(video.currentTime);
+            stepped = true;
+            break;
+          }
+          multiple += 1;
+        }
+        if (!stepped) {
+          setCurrentTime(video.currentTime);
+        }
+        if (generation !== frameSeekGeneration.current) return;
+        activeDirection = queuedFrameStepRef.current;
+        queuedFrameStepRef.current = null;
       }
-      video.currentTime = target;
-      await waitForVideoSeeked(video);
-      if (generation !== frameSeekGeneration.current) return;
-      const moved = Math.abs(video.currentTime - start);
-      if (
-        moved >= frameStep * 0.45 ||
-        video.currentTime <= 1e-4 ||
-        video.currentTime >= mediaDuration - 1e-3
-      ) {
-        setCurrentTime(video.currentTime);
-        return;
+    } finally {
+      if (generation === frameSeekGeneration.current) {
+        frameSeekInFlightRef.current = null;
+        queuedFrameStepRef.current = null;
       }
-      multiple += 1;
     }
-    setCurrentTime(video.currentTime);
   }, []);
 
   const seekByConfiguredJump = useCallback((direction: 1 | -1) => {
@@ -350,6 +396,11 @@ export function VideoPlayerControls({
     togglePlayback,
   ]);
 
+  const onUserActivityRef = useRef(onUserActivity);
+  useEffect(() => {
+    onUserActivityRef.current = onUserActivity;
+  }, [onUserActivity]);
+
   // Main path: Windows Menu accelerators + IMM32 IME suspend while armed.
   // Ctrl+Arrow is included so Chromium does not consume it as history navigation.
   useEffect(() => {
@@ -379,7 +430,7 @@ export function VideoPlayerControls({
     const applyMainAction = (action: ViewerVideoShortcutAction) => {
       if (isTypingKeyboardTarget(document.activeElement)) return;
       if (hasActiveModalDialog()) return;
-      onUserActivity?.();
+      onUserActivityRef.current?.();
       if (action === "play-pause") {
         togglePlayback();
         return;
@@ -414,9 +465,7 @@ export function VideoPlayerControls({
     };
   }, [
     applyPlaybackRate,
-    fitToWindow,
     keyboardShortcutsDisabled,
-    onUserActivity,
     seekByConfiguredJump,
     stepFrame,
     togglePlayback,
@@ -479,11 +528,14 @@ export function VideoPlayerControls({
         seekSessionRef.current?.commit(next);
         setCurrentTime(next);
       },
+      stepFrame(direction) {
+        void stepFrame(direction);
+      },
     };
     return () => {
       handleRef.current = null;
     };
-  }, [applyPlaybackRate, playbackHandleRef]);
+  }, [applyPlaybackRate, playbackHandleRef, stepFrame]);
 
   useEffect(() => {
     const track = trackRef.current;
@@ -674,9 +726,14 @@ export function VideoPlayerControls({
         >
           <span aria-hidden="true">{paused ? "▶" : "❚❚"}</span>
         </button>
-        <span aria-hidden="true" className="preview-video-time">
-          {formatVideoClockTime(displayTime)}
-        </span>
+        <ViewerPositionReadout
+          frameLabel={t("preview.positionFrame", {
+            frame: String(frameNumberAtTime(displayTime, frameRateFps)),
+          })}
+          mode={positionMode}
+          onToggle={togglePositionMode}
+          timeLabel={formatVideoClockTime(displayTime)}
+        />
         <div
           aria-label={t("preview.videoScrubAria")}
           aria-valuemax={Math.round(duration)}
@@ -762,7 +819,13 @@ export function VideoPlayerControls({
           />
         </div>
         <span aria-hidden="true" className="preview-video-time">
-          {formatVideoClockTime(duration)}
+          {viewerPositionLabel(
+            positionMode,
+            formatVideoClockTime(duration),
+            t("preview.positionFrameTotal", {
+              frame: String(frameNumberAtTime(duration, frameRateFps)),
+            }),
+          )}
         </span>
         <VideoPlaybackRateSelect
           onChange={applyPlaybackRate}

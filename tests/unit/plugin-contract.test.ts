@@ -533,4 +533,86 @@ describe('Plugin contribution registry and generated SDK', () => {
     expect(declaration).not.toContain('zod');
     expect(declaration).not.toContain('node:');
   });
+
+  it('validates format-viewer views with required normalized extensions', async () => {
+    const valid = pluginManifestSchema.safeParse({
+      ...validManifest,
+      contributes: {
+        ...validManifest.contributes,
+        views: [{
+          id: 'board-viewer',
+          title: 'Board Viewer',
+          location: 'format-viewer',
+          entry: 'entry/ui/index.html',
+          extensions: ['.SERPBOARD', '.serpboard'],
+        }],
+      },
+    });
+    expect(valid.success).toBe(true);
+    if (valid.success) {
+      const { registerManifestContributions, listFormatViewerContributions } = await import('../../src/plugins/plugin-contributions');
+      const registry = createContributionRegistry();
+      registerManifestContributions(registry, {
+        pluginInstanceId: 'inst-format',
+        libraryId: 'lib-format',
+        pluginId: valid.data.id,
+        contributes: valid.data.contributes,
+      });
+      expect(listFormatViewerContributions(registry)[0]?.extensions).toEqual(['.serpboard']);
+    }
+
+    const missingExt = pluginManifestSchema.safeParse({
+      ...validManifest,
+      contributes: {
+        ...validManifest.contributes,
+        views: [{
+          id: 'board-viewer',
+          title: 'Board Viewer',
+          location: 'format-viewer',
+          entry: 'entry/ui/index.html',
+        }],
+      },
+    });
+    expect(missingExt.success).toBe(false);
+
+    const extOnSidebar = pluginManifestSchema.safeParse({
+      ...validManifest,
+      contributes: {
+        ...validManifest.contributes,
+        views: [{
+          id: 'board-sidebar',
+          title: 'Board Sidebar',
+          location: 'sidebar',
+          entry: 'entry/ui/index.html',
+          extensions: ['.serpboard'],
+        }],
+      },
+    });
+    expect(extOnSidebar.success).toBe(false);
+  });
+
+  it('allows large plugin UI RPC/document payloads and exposes missing-asset repair guest APIs', async () => {
+    const {
+      pluginUiRpcPayloadSchema,
+      pluginUiStructuredValueSchema,
+    } = await import('../../src/shared/plugin-ui-protocol');
+    const { SERPENT_GUEST_COMMANDS } = await import('../../src/scripting/serpent-guest-api');
+
+    // 40 MiB payload exceeds old 32 MiB RPC cap
+    expect(pluginUiRpcPayloadSchema.safeParse({ data: 'a'.repeat(40 * 1024 * 1024) }).success).toBe(true);
+    // 8 MiB document exceeds old 4 MiB structured value cap
+    expect(pluginUiStructuredValueSchema.safeParse({ doc: 'b'.repeat(8 * 1024 * 1024) }).success).toBe(true);
+
+    const paths = new Set(SERPENT_GUEST_COMMANDS.map((def) => def.path));
+    expect(paths.has('trash.restore')).toBe(true);
+    expect(paths.has('assets.relink')).toBe(true);
+    expect(paths.has('linkedFolders.relink')).toBe(true);
+    expect(paths.has('ui.pickFiles')).toBe(true);
+
+    const sdkDts = generatePluginSdkTypeDeclaration();
+    expect(sdkDts).toContain('restore(assetIds:');
+    expect(sdkDts).toContain('relink(assetId:');
+    expect(sdkDts).toContain('relink(folderId:');
+    expect(sdkDts).toContain('pickFiles(input?:');
+  });
 });

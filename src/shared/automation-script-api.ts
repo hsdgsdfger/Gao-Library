@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+import {
+  filterClauseSchema,
+  searchScopeSchema,
+  sortDefinitionSchema,
+} from './asset-types';
 import { publicErrorSchema } from './protocol/errors';
 import {
   automationScriptHostErrorSchema,
@@ -12,6 +17,9 @@ export const automationScriptSourceSchema = z.string().min(1).max(64 * 1024);
 /** Text syntax is parsed in Main with the same grammar as the desktop toolbar. */
 export const automationScriptAssetSearchInputSchema = z.strictObject({
   query: z.string().max(4_096).nullable(),
+  filters: z.array(filterClauseSchema).max(16).optional(),
+  scope: searchScopeSchema.optional(),
+  sort: sortDefinitionSchema.optional(),
   limit: z.number().int().positive().max(200).optional(),
   offset: z.number().int().nonnegative().optional(),
 });
@@ -39,7 +47,9 @@ export const automationScriptCommandIdSchema = z.enum([
   'asset.rename-file',
   'asset.rename-files',
   'asset.list-trash',
+  'asset.restore',
   'asset.restore-if-original-vacant',
+  'asset.relink',
   'asset.palette.aggregate-recent',
   'library.inspect',
   'library.change-sequence',
@@ -47,6 +57,7 @@ export const automationScriptCommandIdSchema = z.enum([
   'history.undo',
   'history.redo',
   'linked-folder.list',
+  'linked-folder.relink',
   'tag.list',
   'tag.create',
   'tag.assign',
@@ -73,6 +84,10 @@ export type AutomationScriptCommandId = z.infer<typeof automationScriptCommandId
 export const pluginHostOnlyCommandIdSchema = z.enum([
   'ui.dialog',
   'ui.widget-patch',
+  'ui.reveal-asset',
+  'ui.open-view',
+  'ui.pick-files',
+  'clipboard.read-assets',
   'media.binaries.get',
 ]);
 export const pluginHostCommandIdSchema = z.union([

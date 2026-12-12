@@ -7,6 +7,10 @@ const css = readFileSync(
   resolve(__dirname, "../../src/renderer/workspace-tabs.css"),
   "utf8",
 );
+const shellCss = readFileSync(
+  resolve(__dirname, "../../src/renderer/styles.css"),
+  "utf8",
+);
 
 describe("workspace tab chrome", () => {
   it("uses a single SVG path for active-tab fill (no CSS scoop feet)", () => {
@@ -44,5 +48,42 @@ describe("workspace tab chrome", () => {
     expect(css).toContain("--workspace-tab-font-size: calc(12.5px * var(--ui-font-scale))");
     expect(css).toContain("min-width: var(--workspace-tab-min-width)");
     expect(css).toContain("font-size: var(--workspace-tab-font-size)");
+  });
+
+  it("hides the toolbar search box instead of workspace tabs in compact windows", () => {
+    expect(shellCss).toMatch(
+      /@media \(max-width: 680px\)\s*\{[^}]*\.toolbar-workspace-search[^}]*display:\s*none;/s,
+    );
+    expect(shellCss).not.toMatch(
+      /\.workspace-tabs\s*\{\s*display:\s*none;/s,
+    );
+  });
+
+  it("hides the search box when the workspace cluster itself is too narrow", () => {
+    // The cluster width, not the viewport, decides: both side panes can eat
+    // the same room at the same window width.
+    expect(shellCss).toMatch(
+      /\.toolbar-workspace-cluster\s*\{\s*container-type:\s*inline-size;/s,
+    );
+    expect(shellCss).toMatch(
+      /@container \(max-width: 430px\)\s*\{[^}]*\.toolbar-workspace-search[^}]*display:\s*none;/s,
+    );
+  });
+
+  it("lets the search box shrink before the tab strip does", () => {
+    expect(css).toMatch(
+      /\.toolbar-workspace-cluster:has\(\.workspace-tabs\) \.toolbar-workspace-search\s*\{[^}]*flex:\s*0 100 216px;/s,
+    );
+  });
+
+  it("keeps the toolbar on the shell columns above the compact breakpoint", () => {
+    // The legacy fixed columns (190px / 1fr / minmax(230px, 0.8fr)) put the
+    // workspace cluster over the sidebar column and reserved an Inspector
+    // column even when the right pane was collapsed, so history, tabs and the
+    // search box overlapped at 801-1020px.
+    expect(shellCss).not.toMatch(
+      /grid-template-columns:\s*190px 1fr minmax\(230px, 0\.8fr\)/,
+    );
+    expect(shellCss).toMatch(/\.app-toolbar\s*\{[^}]*grid-template-columns:\s*subgrid;/s);
   });
 });

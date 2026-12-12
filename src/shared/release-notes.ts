@@ -24,6 +24,118 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.3.13",
+    date: "2026-12-11",
+    summary: {
+      zhCN: "10 万级大型资源库性能全面跃升、浏览与查看体验升级、插件社区与设置中心完善",
+      en: "Major performance boost for 100k-asset libraries, enhanced browsing & viewer workflows, and improved plugin community & settings",
+    },
+    features: [
+      {
+        title: {
+          zhCN: "10 万级大型资源库全链路性能优化",
+          en: "Full-lifecycle performance boost for 100k-asset libraries",
+        },
+        detail: {
+          zhCN: "大幅优化大型资源库的导入、浏览、缩略图加载、移动、删除及快速定位响应速度，并显著降低内存占用。",
+          en: "Significantly faster import, browsing, thumbnail loading, moving, deleting, and quick jump in large libraries, with lower memory usage.",
+        },
+      },
+      {
+        title: {
+          zhCN: "浏览筛选、历史回退与 3D 查看体验升级",
+          en: "Upgraded browsing filters, history restoration, and 3D viewer",
+        },
+        detail: {
+          zhCN: "新增日期范围筛选与标题前缀快速定位；支持回退保留浏览与选中状态、3D 模型朝向调整及贴图缺失提示，并在窄窗口下自动收放左右侧栏。",
+          en: "Added date range filtering and prefix typeahead jump, history/selection restoration, 3D orientation & missing-texture notices, and automatic side-panel collapse in narrow windows.",
+        },
+      },
+      {
+        title: {
+          zhCN: "导入空间预检、链接重映射与最近库重定位",
+          en: "Import preflight, batch linked-folder relink, and recent library relocation",
+        },
+        detail: {
+          zhCN: "导入前支持磁盘空间预检，删除或撤销操作时自动取消关联 AI 任务；新增离线链接文件夹提示、批量链接目录重映射向导与最近资源库一键重定位。",
+          en: "Preflight disk-space check before import, automatic AI job cancellation on undo/delete, offline linked-folder relink wizard, and one-click recent library relocation.",
+        },
+      },
+      {
+        title: {
+          zhCN: "插件社区与语义搜索设置体验完善",
+          en: "Enhanced Plugin Community and Semantic Search settings",
+        },
+        detail: {
+          zhCN: "插件社区新增封面预览、README 图文详情、官方认证标识及更新权限提示，内置官方插件包并支持卸载清理数据；全局与资源库语义搜索设置支持一键互跳。",
+          en: "Added cover previews, README images, verified badges, update permission checks, bundled official plugins, uninstall data cleanup, and cross-links between Global and Library Semantic Search settings.",
+        },
+      },
+    ],
+    fixes: [
+      {
+        title: {
+          zhCN: "设置中心支持关键词搜索与未保存修改拦截确认，并优化侧栏、多选批量编辑、精灵图与查看器进度展示等若干交互与稳定性问题",
+          en: "Added Settings search and unsaved-changes confirmation, and polished sidebar, multi-select editing, viewer progress readout, and overall UI stability",
+        },
+      },
+    ],
+  },
+  {
+    version: "0.3.12",
+    date: "2026-12-08",
+    summary: {
+      zhCN: "精灵图（Sprite Sheet）支持、插件平台视图扩展（格式查看器/悬停预览/自定义筛选）与查看器/稳定性全面优化",
+      en: "Sprite sheet support, expanded plugin views (format viewers, hover previews, format filters), and viewer/stability improvements",
+    },
+    features: [
+      {
+        title: {
+          zhCN: "精灵图（Sprite Sheet）识别、播放与筛选",
+          en: "Sprite sheet playback, auto-detection, and filtering",
+        },
+        detail: {
+          zhCN: "支持将图片设为精灵图并自动识别行列数与帧数；查看器支持动画/原图切换、网格线预览、调速与逐帧步进，格式筛选「图像」下支持筛选精灵图。",
+          en: "Mark images as sprite sheets with automatic grid and frame detection, switch between animated playback and full-sheet grid view, control speed and frames, and filter sprite sheets under Image formats.",
+        },
+      },
+      {
+        title: {
+          zhCN: "插件平台视图扩展与格式筛选",
+          en: "Expanded plugin views and custom format filters",
+        },
+        detail: {
+          zhCN: "插件支持注册自定义格式查看器（含标签页保活与未保存提醒）、资产悬停预览、检查器视图、自定义格式筛选，以及插件数据持久化与隔离粘贴处理。",
+          en: "Plugins can now provide custom format viewers (with keepalive and unsaved-change guards), asset hover previews, Inspector views, custom format filters, persistent plugin storage, and isolated paste handling.",
+        },
+      },
+      {
+        title: {
+          zhCN: "工作区侧栏快捷切换与窄窗口优化",
+          en: "Sidebar context toggle and compact toolbar polish",
+        },
+        detail: {
+          zhCN: "支持通过右键菜单快速切换侧栏显示；窄窗口下优先收起搜索框，保留工作区标签页可见性。",
+          en: "Toggle sidebar visibility from the workspace context menu, and collapse the search box instead of workspace tabs in compact windows.",
+        },
+      },
+    ],
+    fixes: [
+      {
+        title: {
+          zhCN: "完善视频、GIF、序列帧与精灵图逐帧步进及右键菜单，修复靠近工具栏移入弹出菜单误收起的问题",
+          en: "Add frame-step controls to the viewer playback menu, support hold-to-repeat stepping, and keep proximity toolbars open over popups",
+        },
+      },
+      {
+        title: {
+          zhCN: "启用 3D 缓存 IBL 缩略图；统一缩略图解析并修复小图预览缺失、更新后设置与最近库丢失、Windows 移动重命名瞬时占用及 Inspector 悬停反馈等问题",
+          en: "Enable cached 3D IBL thumbnails, fix missing small-image previews, preserve settings and recent libraries across updates, add Windows move/rename lock retries, and refine Inspector hover feedback",
+        },
+      },
+    ],
+  },
+  {
     version: "0.3.11",
     date: "2026-12-04",
     summary: {
@@ -135,184 +247,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
         title: {
           zhCN: "支持查看器内直接复制当前资产并优化主题界面细节",
           en: "Allow copying the current asset inside the Viewer and refine theme UI polish",
-        },
-      },
-    ],
-  },
-  {
-    version: "0.3.9",
-    date: "2026-11-30",
-    summary: {
-      zhCN: "支持收藏在线网页与视频、按库配置 AI，以及搜索相关度排序",
-      en: "Save online webpages and videos, customize AI per library, and sort searches by relevance",
-    },
-    features: [
-      {
-        title: {
-          zhCN: "收藏在线网页与在线视频",
-          en: "Save online webpages and videos",
-        },
-        detail: {
-          zhCN: "可通过链接或浏览器扩展添加网页与视频为资源库资产，自动抓取封面与信息、播放并截取视频帧保存，或转存为本地视频文件。",
-          en: "Add webpages and online videos to your library via URL or the browser extension, capture covers and frames, or download videos locally.",
-        },
-      },
-      {
-        title: {
-          zhCN: "内置网络代理与可信域名设置",
-          en: "Network proxy and trusted webpage domain settings",
-        },
-        detail: {
-          zhCN: "可在设置中配置网络代理及网页内嵌可信域名，方便捕获封面和浏览在线资产。",
-          en: "Configure network proxy settings and trusted domains for webpage cover capture and embedded online assets.",
-        },
-      },
-      {
-        title: {
-          zhCN: "按资源库单独配置 AI 与离线更新日志",
-          en: "Per-library AI settings and offline release notes",
-        },
-        detail: {
-          zhCN: "可为不同资源库独立选择 AI 服务、模型及自定义提示词；更新后支持在「关于 > 查看更新日志」随时回看近四版更新内容。",
-          en: "Choose AI services, models, and custom prompts independently per library, and view recent changelogs offline from About.",
-        },
-      },
-      {
-        title: {
-          zhCN: "搜索与找相似支持「相关度」排序并单独记忆",
-          en: "Relevance sorting and separate search sort memory",
-        },
-        detail: {
-          zhCN: "关键词搜索、语义搜索和找相似时新增相关度排序（升序自动置灰），并与常规浏览排序分开保存、互不覆盖。",
-          en: "Sort keyword search, semantic search, and Find Similar by relevance, remembered separately from regular browsing sort.",
-        },
-      },
-    ],
-    fixes: [
-      {
-        title: {
-          zhCN: "统一「找相似」横幅文案并显示源资产缩略图",
-          en: "Unify Find Similar banner text and show the source asset thumbnail",
-        },
-      },
-      {
-        title: {
-          zhCN: "修复 Linux 版导入及处理图片时的崩溃问题",
-          en: "Fix Linux crashes when importing or decoding images",
-        },
-      },
-      {
-        title: {
-          zhCN: "完善语义搜索回退、全屏查看缩放与界面操作稳定性",
-          en: "Improve semantic search fallback, fullscreen viewer scaling, and editing reliability",
-        },
-      },
-    ],
-  },
-  {
-    version: "0.3.8",
-    date: "2026-11-23",
-    summary: {
-      zhCN: "回车查看后回到原处，安装版可以运行脚本",
-      en: "Enter returns to the same place, and the installed app can run scripts",
-    },
-    features: [
-      {
-        title: {
-          zhCN: "大型资源库性能优化",
-          en: "Large library performance improvements",
-        },
-        detail: {
-          zhCN: "切换位置、远跳和从查看器返回后，当前看到的预览会继续补齐。",
-          en: "Large libraries keep the current view filling in after moving, jumping, or returning from the viewer.",
-        },
-      },
-      {
-        title: {
-          zhCN: "回车快速进入并退回查看器原位",
-          en: "Press Enter to open and return to the same position",
-        },
-        detail: {
-          zhCN: "选中文件后按 Enter 打开查看器，再按一次 Enter 回到打开前的位置；用双击或空格打开时，Enter 不会关闭查看器。",
-          en: "Select a file and press Enter to open the viewer, then press Enter again to return where you came from. Double-click or Space keeps Enter from closing it.",
-        },
-      },
-      {
-        title: {
-          zhCN: "浏览空白处右键菜单",
-          en: "Context menu on empty canvas area",
-        },
-        detail: {
-          zhCN: "在浏览空白处右键，可以新建文件夹、粘贴，或导入文件和文件夹。",
-          en: "Right-click empty space in the browser to create a folder, paste, or import files and folders.",
-        },
-      },
-      {
-        title: {
-          zhCN: "慢速文件预览保留原画面并提示加载",
-          en: "Clear loading indicator for slower files",
-        },
-        detail: {
-          zhCN: "查看较慢的文件时，超过一秒会显示「正在加载…」，此前画面会保留到下一项准备好。",
-          en: "When a file takes over a second to appear, the viewer shows a loading status while keeping the previous image until the next is ready.",
-        },
-      },
-      {
-        title: {
-          zhCN: "插件检查器与弹窗增强",
-          en: "Enhanced plugin Inspector and dialog controls",
-        },
-        detail: {
-          zhCN: "插件检查器跟随当前选择，插件弹窗可以更宽并使用多行文本。",
-          en: "Inspector plugins follow the current selection, and plugin dialogs support wider layouts and multi-line text.",
-        },
-      },
-    ],
-    fixes: [
-      {
-        title: {
-          zhCN: "修正竖拍 ARW 缩略图与尺寸方向",
-          en: "Fix portrait ARW thumbnail and dimension orientation",
-        },
-        detail: {
-          zhCN: "竖拍 ARW 缩略图和检查器中的宽高均按拍摄方向正常显示。",
-          en: "Portrait ARW thumbnails and Inspector dimensions stay upright according to camera orientation.",
-        },
-      },
-      {
-        title: {
-          zhCN: "恢复安装版脚本运行支持",
-          en: "Restore JavaScript and TypeScript script execution in installed builds",
-        },
-      },
-      {
-        title: {
-          zhCN: "修复 Linux 图片导入组件冲突",
-          en: "Fix Linux image-import library conflict",
-        },
-      },
-      {
-        title: {
-          zhCN: "修复 FBX 预览残余文件与异常中断问题",
-          en: "Prevent leftover FBX conversion files and keep other previews running",
-        },
-      },
-      {
-        title: {
-          zhCN: "完善更新磁盘空间检查与临时文件清理",
-          en: "Check free disk space before updates and clean temporary installer files",
-        },
-      },
-      {
-        title: {
-          zhCN: "支持持久化暂停全部预览生成",
-          en: "Persist pause-all preview state across restarts",
-        },
-      },
-      {
-        title: {
-          zhCN: "优化重命名文字选择与浏览稳定性",
-          en: "Refine text selection during rename and improve browsing stability",
         },
       },
     ],

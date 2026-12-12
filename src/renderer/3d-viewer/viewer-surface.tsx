@@ -55,7 +55,11 @@ import {
 } from './environment-rotation-gesture';
 import { clampLightIntensity } from './light-intensity';
 import { DEFAULT_DISPLAY_MODE, type ModelDisplayMode } from './model-display-mode';
-import { setupGroundShadow } from './ground-shadow';
+import {
+  GROUND_SHADOW_FALLBACK_KEY_LIGHT_INTENSITY,
+  GROUND_SHADOW_IBL_KEY_LIGHT_INTENSITY,
+  setupGroundShadow,
+} from './ground-shadow';
 import { getHdriPreset, type HdriPresetId } from './hdri-presets';
 import {
   checkModelRenderWarnings,
@@ -74,6 +78,13 @@ import {
   saveViewer3dPreferences,
 } from './viewer-preferences';
 import { ModelViewerStatsOverlay, ModelViewerToolbar } from './viewer-toolbar';
+import { createMissingTextureNoticeTranslation } from './missing-texture-notice';
+import {
+  projectViewerOrientationLabels,
+  VIEWER_ORIENTATION_DIRECTIONS,
+  viewerOrientationLabelTransform,
+  type ViewerOrientationDirectionId,
+} from './viewer-orientation';
 import './viewer-surface.css';
 
 export interface ModelViewerSurfaceProps {
@@ -103,6 +114,10 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
   const onInfoNotice = props.onInfoNotice;
   const onPresentationReady = props.onPresentationReady;
   const containerRef = useRef<HTMLDivElement>(null);
+  const orientationGuideRef = useRef<HTMLDivElement>(null);
+  const orientationLabelRefs = useRef<
+    Record<ViewerOrientationDirectionId, HTMLSpanElement | null>
+  >({ front: null, back: null, left: null, right: null, up: null });
   const [phase, setPhase] = useState<ViewPhase>('loading');
   const [viewError, setViewError] = useState<ViewError | null>(null);
   const [preferences, setPreferences] = useState(() =>
@@ -120,10 +135,25 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
   const composerRef = useRef<SceneComposer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const environmentRef = useRef<EnvironmentHandle | null>(null);
+  const keyLightRef = useRef<{ intensity: number } | null>(null);
   const environmentDragRef = useRef<{ pointerId: number; lastX: number } | null>(null);
   const preloadOnlyRef = useRef(Boolean(props.preloadOnly));
   const renderFrameRef = useRef<(() => void) | null>(null);
   const animationFrameRef = useRef<number | null>(null);
+  const syncOrientationGuide = useCallback(() => {
+    const camera = composerRef.current?.camera;
+    if (!camera) return;
+    const positions = projectViewerOrientationLabels(camera.quaternion, 24);
+    for (const position of positions) {
+      const label = orientationLabelRefs.current[position.id];
+      if (!label) continue;
+      const visibility = position.visible ? 'visible' : 'hidden';
+      if (label.style.visibility !== visibility) label.style.visibility = visibility;
+      if (!position.visible) continue;
+      const transform = viewerOrientationLabelTransform(position);
+      if (label.style.transform !== transform) label.style.transform = transform;
+    }
+  }, []);
 
   // Promotion changes visibility, not the WebGL session. A preloaded model
   // already has its scene and first paint; changing preloadOnly must only
@@ -380,7 +410,12 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
       controls.update();
       controls.saveState();
 
-      setupGroundShadow(composer.scene, sphere, bounds.min.y);
+      const keyLight = setupGroundShadow(composer.scene, sphere, bounds.min.y, {
+        keyLightIntensity: environmentRef.current
+          ? GROUND_SHADOW_IBL_KEY_LIGHT_INTENSITY
+          : GROUND_SHADOW_FALLBACK_KEY_LIGHT_INTENSITY,
+      });
+      keyLightRef.current = keyLight;
       // Preferences are applied when the composer is created, before this
       // model exists. Re-apply so a saved double-sided (or wireframe) choice
       // is on the materials for the first frame.
@@ -398,11 +433,11 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
 
       const noticeMessages: string[] = [];
       if (loaded.missingTextures.length > 0) {
-        noticeMessages.push(
-          t('viewer3d.notice.missingTextures', {
-            count: String(loaded.missingTextures.length),
-          }),
+        const translation = createMissingTextureNoticeTranslation(
+          loaded.missingTextures,
+          locale,
         );
+        noticeMessages.push(t(translation.key, translation.values));
       }
       if (noticeMessages.length > 0) setNotices(noticeMessages);
 
@@ -413,6 +448,7 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
         if (cancelled) return;
         animationFrameRef.current = null;
         controls.update();
+        syncOrientationGuide();
         composer.renderOnce();
         if (!preloadOnlyRef.current) {
           animationFrameRef.current = requestAnimationFrame(renderFrame);
@@ -445,6 +481,7 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
       controlsRef.current = null;
       environmentRef.current?.dispose();
       environmentRef.current = null;
+      keyLightRef.current = null;
       composer.dispose();
       composerRef.current = null;
       renderer.dispose();
@@ -500,12 +537,18 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
         }
         composer.setEnvironment(handle.environmentTexture);
         environmentRef.current = handle;
+        if (keyLightRef.current) {
+          keyLightRef.current.intensity = GROUND_SHADOW_IBL_KEY_LIGHT_INTENSITY;
+        }
         previous?.dispose();
       })
       .catch(() => {
         // Environment failure degrades to the fallback light only — the
         // model stays visible (3D-11: not black), surfaced as a notice.
         if (!cancelled) {
+          if (!environmentRef.current && keyLightRef.current) {
+            keyLightRef.current.intensity = GROUND_SHADOW_FALLBACK_KEY_LIGHT_INTENSITY;
+          }
           setNotices((current) => [...current, t('viewer3d.notice.hdriFailed')]);
         }
       });
@@ -524,6 +567,10 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
 
   const effectivePhase: ViewPhase = phase;
   const effectiveError = viewError;
+
+  useEffect(() => {
+    if (effectivePhase === 'ready') syncOrientationGuide();
+  }, [effectivePhase, loadEpoch, syncOrientationGuide]);
 
   useEffect(() => {
     if (effectivePhase === 'ready' || effectivePhase === 'error') {
@@ -589,6 +636,24 @@ export function ModelViewerSurface(props: ModelViewerSurfaceProps) {
       ) : null}
       {effectivePhase === 'ready' ? (
         <>
+          <div
+            aria-label={t('viewer3d.orientation.label')}
+            className="model-viewer-orientation-guide"
+            ref={orientationGuideRef}
+            role="img"
+          >
+            {VIEWER_ORIENTATION_DIRECTIONS.map(({ id }) => (
+              <span
+                aria-hidden="true"
+                className="model-viewer-orientation-direction"
+                data-orientation-direction={id}
+                key={id}
+                ref={(node) => { orientationLabelRefs.current[id] = node; }}
+              >
+                {t(`viewer3d.orientation.${id}`)}
+              </span>
+            ))}
+          </div>
           <ModelViewerToolbar
             displayMode={displayMode}
             doubleSided={doubleSided}

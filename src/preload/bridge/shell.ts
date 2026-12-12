@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron';
 
 import type { ApplicationMenuCommand, ApplicationMenuCommandEvent } from '../../shared/application-menu';
+import type { AssetSummary } from '../../shared/asset-types';
 import {
   appLogAutomationCorrelationIdSchema,
   appLogFileNameSchema,
@@ -58,6 +59,8 @@ import {
   INVERT_SELECTION_CHANNEL,
   NATIVE_EDIT_COPY_CHANNEL,
   NATIVE_EDIT_COMMAND_CHANNEL,
+  CLIPBOARD_WRITE_IMAGE_DATA_URL_CHANNEL,
+  CLIPBOARD_WRITE_TEXT_CHANNEL,
   OPEN_EXTERNAL_URL_CHANNEL,
   PLUGIN_INPUT_CAPTURE_EVENT_CHANNEL,
   PLUGIN_INPUT_CAPTURE_SESSIONS_CHANNEL,
@@ -65,10 +68,14 @@ import {
   READ_APP_LOG_CHANNEL,
   REVEAL_APP_LOG_CHANNEL,
   SHELL_NOTIFY_CHANNEL,
+  SHELL_OPEN_PLUGIN_VIEW_CHANNEL,
+  SHELL_REVEAL_ASSET_CHANNEL,
   SHELL_SWIPE_CHANNEL,
   SHOW_EDIT_CONTEXT_MENU_CHANNEL,
   VIEWER_VIDEO_SHORTCUTS_ACTIVE_CHANNEL,
   VIEWER_VIDEO_SHORTCUT_CHANNEL,
+  VIEWER_ESCAPE_HANDLING_ACTIVE_CHANNEL,
+  VIEWER_ESCAPE_REQUEST_CHANNEL,
   WINDOW_CONTROL_CHANNEL,
   WINDOW_EDGE_RESIZE_CHANNEL,
   WINDOW_FOCUS_CHANNEL,
@@ -291,6 +298,39 @@ export const shell: SerpentShellApi = Object.freeze({
       ipcRenderer.removeListener(SHELL_NOTIFY_CHANNEL, handler);
     };
   },
+  onRevealAsset(listener: (payload: { libraryId: string; asset: AssetSummary; openViewer: boolean }) => void) {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (
+        payload !== null
+        && typeof payload === 'object'
+        && 'libraryId' in payload
+        && 'asset' in payload
+        && 'openViewer' in payload
+      ) {
+        listener(payload as { libraryId: string; asset: AssetSummary; openViewer: boolean });
+      }
+    };
+    ipcRenderer.on(SHELL_REVEAL_ASSET_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(SHELL_REVEAL_ASSET_CHANNEL, handler);
+    };
+  },
+  onOpenPluginView(listener: (payload: { contributionId: string }) => void) {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (
+        payload !== null
+        && typeof payload === 'object'
+        && 'contributionId' in payload
+        && typeof (payload as { contributionId: unknown }).contributionId === 'string'
+      ) {
+        listener(payload as { contributionId: string });
+      }
+    };
+    ipcRenderer.on(SHELL_OPEN_PLUGIN_VIEW_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(SHELL_OPEN_PLUGIN_VIEW_CHANNEL, handler);
+    };
+  },
   onCommandCompleted(listener: (payload: CommandCompletedPayload) => void) {
     const handler = (_event: Electron.IpcRendererEvent, input: unknown) => {
       const parsed = commandCompletedPayloadSchema.safeParse(input);
@@ -316,7 +356,7 @@ export const shell: SerpentShellApi = Object.freeze({
       'invert-selection', 'copy-selection',
       'file.import-files', 'file.import-folder', 'file.import-linked-folder',
       'edit.undo', 'edit.redo', 'edit.cut', 'edit.paste', 'edit.select-all', 'edit.clear-selection',
-      'canvas.zoom-in', 'canvas.zoom-out', 'canvas.zoom-reset', 'window.toggle-fullscreen',
+      'canvas.zoom-in', 'canvas.zoom-out', 'canvas.zoom-reset', 'window.toggle-fullscreen', 'window.toggle-side-panels',
       'library.create', 'library.open', 'library.open-recent', 'library.close', 'library.remove',
       'library.delete-from-disk', 'library.import', 'library.import-eagle', 'library.export', 'library.settings',
       'scripts.open-workbench',
@@ -366,6 +406,14 @@ export const shell: SerpentShellApi = Object.freeze({
   },
   setViewerVideoShortcutsActive(active: boolean, scope: ViewerShortcutScope = 'viewer.video'): void {
     ipcRenderer.send(VIEWER_VIDEO_SHORTCUTS_ACTIVE_CHANNEL, { active: Boolean(active), scope });
+  },
+  setViewerEscapeHandlingActive(active: boolean): void {
+    ipcRenderer.send(VIEWER_ESCAPE_HANDLING_ACTIVE_CHANNEL, { active: Boolean(active) });
+  },
+  onViewerEscapeRequest(listener: () => void): () => void {
+    const handler = () => listener();
+    ipcRenderer.on(VIEWER_ESCAPE_REQUEST_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(VIEWER_ESCAPE_REQUEST_CHANNEL, handler);
   },
   setBrowseShortcutAcceleratorsEnabled(enabled: boolean): void {
     ipcRenderer.send(BROWSE_SHORTCUT_MENU_ENABLED_CHANNEL, { enabled: Boolean(enabled) });
@@ -508,5 +556,15 @@ export const shell: SerpentShellApi = Object.freeze({
     const parsed = desktopUserStateSchema.safeParse(state);
     if (!parsed.success) return;
     ipcRenderer.send(DESKTOP_STATE_SYNC_CHANNEL, parsed.data);
+  },
+  async writeClipboardImageDataUrl(dataUrl: string) {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return false;
+    const result: unknown = await ipcRenderer.invoke(CLIPBOARD_WRITE_IMAGE_DATA_URL_CHANNEL, { dataUrl });
+    return result === true;
+  },
+  async writeClipboardText(text: string) {
+    if (typeof text !== 'string') return false;
+    const result: unknown = await ipcRenderer.invoke(CLIPBOARD_WRITE_TEXT_CHANNEL, { text });
+    return result === true;
   },
 });

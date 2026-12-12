@@ -206,6 +206,7 @@ const MUTATION_COMMANDS = new Set([
   'linked-folder.convert',
   'linked-folder.assets.copy',
   'linked-folder.relink',
+  'linked-folder.relink-batch.apply',
   'linked-folder.rules.set',
   'ignore.gitignore.set',
   'ignore.set',
@@ -237,6 +238,8 @@ const MUTATION_COMMANDS = new Set([
   'history.redo',
   'history.group.begin',
   'history.group.complete',
+  'plugin.asset-data.set',
+  'plugin.asset-data.delete',
   'selection.trash',
   'sync.run',
   'sync.open-remote-library',
@@ -443,6 +446,10 @@ const NON_PREEMPTIVE_MEDIA_COMMANDS = new Set([
   // Read-only drag/path hydration must not suspend automatic media.
   // (Its *lane* is background-primary; this set is about preemption, not lane.)
   'media.get-asset-drag-infos',
+  // Plugin thumbnail/preview providers call asset.content.read from inside an
+  // active media wave; treating it as interactive preemption aborts the very
+  // wave that invoked the provider.
+  'asset.content.read',
   'plugin.jobs.list',
 ]);
 

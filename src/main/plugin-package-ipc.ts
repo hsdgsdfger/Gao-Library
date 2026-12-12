@@ -25,15 +25,21 @@ import type { PluginPackageManager } from './plugin-package-manager';
 import type { PluginActivationCoordinator } from './plugin-activation-coordinator';
 import {
   getPluginSettingDefault,
+  pluginManifestSchema,
   type PluginManifest,
   type PluginSettingValue,
 } from '../plugins/plugin-manifest';
+import { diffPluginPermissions } from '../plugins/plugin-permission-catalog';
+import { calculatePluginDataFootprint, cleanupPluginData } from './plugin-data-cleanup';
+import type { PluginCrashAttributionStore } from './plugin-crash-attribution-store';
 import {
   currentPluginPlatformToken,
   selectPluginReleaseAsset,
 } from '../plugins/plugin-release-asset';
 import {
+  buildPluginCommunityMediaUrl,
   communityPluginAuthor,
+  pluginCommunityRawAssetUrl,
 } from '../plugins/plugin-community-readme';
 import type { PluginCommunityCatalogStore } from './plugin-community-catalog-store';
 import type { PluginCommunityEntry } from '../plugins/plugin-community-catalog';
@@ -41,7 +47,7 @@ import {
   PluginSettingsStoreError,
 } from './plugin-settings-store';
 import type { PluginSettingsSnapshot, PluginSettingsStore } from './plugin-settings-store';
-import type { PluginStorageStore } from './plugin-storage-store';
+import { type PluginStorageStore, PluginStorageStoreError } from './plugin-storage-store';
 import type { PluginMcpExposureStore } from './plugin-mcp-exposure-store';
 import { createPluginUiUrl } from './plugin-ui-assets';
 import { PluginInstallCancelledError, PluginInstallOperation } from './plugin-install-operation';
@@ -78,6 +84,14 @@ function pluginFailureResponse(error: unknown): Extract<PluginManagerResponse, {
       message: error.message,
     };
   }
+  if (error instanceof PluginStorageStoreError) {
+    return {
+      ok: false,
+      code: 'operation-failed',
+      failureCode: error.code,
+      message: error.message,
+    };
+  }
   return { ok: false, code: 'operation-failed' };
 }
 
@@ -96,6 +110,8 @@ export interface PluginPackageIpcOptions {
   settingsStore?: PluginSettingsStore;
   storageStore?: PluginStorageStore;
   mcpExposureStore?: PluginMcpExposureStore;
+  crashAttributionStore?: PluginCrashAttributionStore;
+  currentSessionId?: string;
   resolveLibraryDirectory(libraryId: string): Promise<string | undefined>;
   /** Main-owned native picker. It must never return a value to Renderer. */
   chooseLocalPackage(sourceKind: PluginLocalInstallSourceKind): Promise<string | undefined>;
@@ -119,6 +135,17 @@ export interface PluginPackageIpcOptions {
   importProvider?: (input: PluginImportProviderInput) => Promise<PluginImportProviderResult>;
   exportProvider?: (input: PluginExportProviderInput) => Promise<PluginExportProviderResult>;
   aiProvider?: (input: PluginAiProviderInput) => Promise<PluginAiProviderResult>;
+  pluginAssetData?: (input: {
+    operation: 'get' | 'set' | 'delete' | 'list';
+    libraryId: string;
+    assetId: string;
+    pluginId: string;
+    key?: string;
+    value?: unknown;
+  }) => Promise<
+    | { ok: true; value?: unknown | null; deleted?: boolean; keys?: string[] }
+    | { ok: false; failureCode?: string; message?: string }
+  >;
   fetchImpl?: typeof fetch;
   logger?: { error(scope: string, error: unknown, context?: Record<string, unknown>): void };
 }
@@ -265,12 +292,40 @@ function resolutionSummary(
   };
 }
 
+async function fetchRemotePluginManifest(
+  repository: string,
+  ref: string,
+  fetchImpl: typeof fetch | undefined,
+): Promise<PluginManifest | undefined> {
+  const fetcher = fetchImpl ?? globalThis.fetch;
+  if (typeof fetcher !== 'function') return undefined;
+  try {
+    const url = pluginCommunityRawAssetUrl(repository, ref, 'serpent-plugin.json');
+    if (url === undefined) return undefined;
+    const response = await fetcher(url, { headers: { Accept: 'application/json' } });
+    if (!response.ok) return undefined;
+    const raw = await response.json();
+    const parsed = pluginManifestSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function libraryDirectoryFor(
-  request: { scope?: unknown; libraryId?: string },
+  request: { type?: string; scope?: unknown; libraryId?: string },
   options: PluginPackageIpcOptions,
 ): Promise<string | undefined> {
-  if (request.scope === 'user') return undefined;
   if (request.libraryId === undefined) return undefined;
+  if (
+    request.scope === 'user'
+    && request.type !== 'plugin-manager.uninstall-footprint'
+    && request.type !== 'plugin-manager.uninstall'
+    && request.type !== 'plugin-manager.install-community'
+    && request.type !== 'plugin-manager.disable-crashed-plugin'
+  ) {
+    return undefined;
+  }
   return options.resolveLibraryDirectory(request.libraryId);
 }
 
@@ -382,8 +437,12 @@ async function getPluginSettingsSections(
     sections: resolved.manifest.contributes.settings.map((setting) => ({
       id: setting.id,
       title: setting.title,
+      ...(setting.titleLocales === undefined ? {} : { titleLocales: setting.titleLocales }),
       type: setting.type,
       ...(setting.description === undefined ? {} : { description: setting.description }),
+      ...(setting.descriptionLocales === undefined
+        ? {}
+        : { descriptionLocales: setting.descriptionLocales }),
       ...(setting.type === 'select' ? { options: setting.options } : {}),
       default: getPluginSettingDefault(setting),
       ...((setting.type === 'number' || setting.type === 'slider') && setting.minimum !== undefined
@@ -476,23 +535,37 @@ async function installLocal(
 
 function communityPluginSummary(entry: PluginCommunityEntry): PluginCommunityPluginSummary {
   const platformToken = currentPluginPlatformToken();
-  const compatible = selectPluginReleaseAsset(
+  const selected = selectPluginReleaseAsset(
     entry.assets.map((asset) => ({ name: asset.fileName })),
     platformToken,
     { pluginId: entry.id, version: entry.version },
-  ) !== undefined;
+  );
+  const selectedAsset = selected === undefined
+    ? undefined
+    : entry.assets.find((item) => item.fileName === selected.name);
+  const compatible = selectedAsset !== undefined;
+  const repository = `https://github.com/${entry.repo}`;
+  const rawIconUrl = entry.icon === undefined
+    ? undefined
+    : entry.icon.startsWith('https://')
+      ? entry.icon
+      : pluginCommunityRawAssetUrl(repository, entry.releaseTag, entry.icon);
+  const iconUrl = rawIconUrl === undefined ? undefined : buildPluginCommunityMediaUrl(rawIconUrl);
   return {
     pluginId: entry.id,
     tier: entry.tier,
-    repository: `https://github.com/${entry.repo}`,
+    repository,
     releaseTag: entry.releaseTag,
     version: entry.version,
     runtimeMode: entry.runtimeMode,
+    ...(entry.minSerpent === undefined ? {} : { minSerpent: entry.minSerpent }),
     author: communityPluginAuthor(entry),
+    ...(iconUrl === undefined ? {} : { iconUrl }),
     name: entry.name,
     description: entry.description,
     platforms: entry.assets.map((asset) => asset.platform),
     compatible,
+    ...(selectedAsset?.sizeBytes === undefined ? {} : { downloadSizeBytes: selectedAsset.sizeBytes }),
   };
 }
 
@@ -538,10 +611,58 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
         operation.control(request.action);
         return { ok: true, control: 'accepted' };
       }
+      if (request.type === 'plugin-manager.list-crash-attributions') {
+        const records = options.crashAttributionStore === undefined
+          ? []
+          : await options.crashAttributionStore.listPending(
+            options.currentSessionId === undefined
+              ? undefined
+              : { excludeSessionId: options.currentSessionId },
+          );
+        return {
+          ok: true,
+          crashAttributions: records.map((record) => ({
+            pluginId: record.pluginId,
+            pluginName: record.pluginName,
+            libraryId: record.libraryId,
+            packageHash: record.packageHash,
+            reason: record.reason,
+            failureCode: record.failureCode,
+            occurredAt: record.occurredAt,
+          })),
+        };
+      }
+      if (request.type === 'plugin-manager.dismiss-crash-attribution') {
+        await options.crashAttributionStore?.dismiss(request.pluginId);
+        return { ok: true, dismissed: true };
+      }
+      if (request.type === 'plugin-manager.disable-crashed-plugin') {
+        const targetLibraryDir = request.libraryId === undefined
+          ? undefined
+          : await options.resolveLibraryDirectory(request.libraryId);
+        await options.activationCoordinator?.teardownPlugin({
+          pluginId: request.pluginId,
+          reason: 'resolution-changed',
+        });
+        await options.manager.disablePlugin({
+          pluginId: request.pluginId,
+          ...(request.libraryId === undefined ? {} : { libraryId: request.libraryId }),
+        });
+        await options.crashAttributionStore?.dismiss(request.pluginId);
+        if (options.afterMutation !== undefined) {
+          await options.afterMutation({
+            requestType: request.type,
+            ...(request.libraryId === undefined ? {} : { libraryId: request.libraryId }),
+            ...(targetLibraryDir === undefined ? {} : { libraryDirectory: targetLibraryDir }),
+          });
+        }
+        return { ok: true, disabled: true };
+      }
       const libraryId = libraryIdFor(request);
       const requiresLibrary = (request.type === 'plugin-manager.resolve'
         || request.type === 'plugin-manager.rollback'
-        || request.type === 'plugin-manager.clear-quarantine')
+        || request.type === 'plugin-manager.clear-quarantine'
+        || request.type === 'plugin-manager.change-scope')
         || ('scope' in request && request.scope === 'library')
         || (request.type === 'plugin-manager.list' && libraryId !== undefined)
         || (request.type === 'plugin-manager.reload' && libraryId !== undefined)
@@ -556,11 +677,153 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
         || (request.type === 'plugin-manager.get-plugin-settings' && request.scope === 'library')
         || (request.type === 'plugin-manager.set-plugin-setting' && request.scope === 'library')
         || request.type === 'plugin-manager.ui-storage-get'
-        || request.type === 'plugin-manager.ui-storage-set';
-      const libraryDirectory = requiresLibrary
+        || request.type === 'plugin-manager.ui-storage-set'
+        || request.type === 'plugin-manager.ui-document-read'
+        || request.type === 'plugin-manager.ui-document-write'
+        || request.type === 'plugin-manager.ui-document-delete'
+        || request.type === 'plugin-manager.ui-document-list'
+        || request.type === 'plugin-manager.ui-asset-data-get'
+        || request.type === 'plugin-manager.ui-asset-data-set'
+        || request.type === 'plugin-manager.ui-asset-data-delete'
+        || request.type === 'plugin-manager.ui-asset-data-list'
+        || request.type === 'plugin-manager.list-preview-providers';
+      const optionalLibraryDir = !requiresLibrary && libraryId !== undefined && (
+        request.type === 'plugin-manager.uninstall-footprint'
+        || request.type === 'plugin-manager.uninstall'
+        || (request.type === 'plugin-manager.install-community' && request.enableAfterInstall === true)
+      );
+      const libraryDirectory = requiresLibrary || optionalLibraryDir
         ? await libraryDirectoryFor(request, options)
         : undefined;
       if (requiresLibrary && libraryDirectory === undefined) return { ok: false, code: 'library-not-open' };
+
+      if (request.type === 'plugin-manager.uninstall-footprint') {
+        const footprint = await calculatePluginDataFootprint({
+          userDataDirectory: options.manager.userDataDirectory,
+          pluginId: request.pluginId,
+          scope: request.scope,
+          ...(libraryDirectory === undefined ? {} : { libraryDirectory }),
+          ...(libraryId === undefined ? {} : { libraryId }),
+        });
+        return { ok: true, footprint };
+      }
+
+      if (request.type === 'plugin-manager.preview-update') {
+        const installedList = await options.manager.listInstalled({
+          scope: request.scope,
+          libraryDirectory: request.scope === 'library' ? libraryDirectory : undefined,
+          integrity: 'metadata',
+        });
+        const currentEntry = installedList.find((entry) => entry.status === 'valid'
+          && entry.package.lock.pluginId === request.pluginId
+          && (request.packageHash === undefined || entry.package.lock.packageHash === request.packageHash));
+        if (currentEntry === undefined || currentEntry.status !== 'valid') {
+          return {
+            ok: false,
+            code: 'operation-failed',
+            failureCode: 'PLUGIN_RESOLUTION_INVALID',
+            message: 'The installed plugin package could not be found.',
+          };
+        }
+        const currentPkg = currentEntry.package;
+        const currentPermissions = [...currentPkg.manifest.permissions];
+        const currentRuntimeMode = currentPkg.manifest.runtime.mode;
+        let nextVersion = currentPkg.lock.version;
+        let nextRuntimeMode = currentRuntimeMode;
+        let nextPermissions = currentPermissions;
+        let permissionsVerified = false;
+        let changelog: string | undefined;
+
+        if (request.source === 'community') {
+          if (options.communityCatalog === undefined) {
+            return {
+              ok: false,
+              code: 'operation-failed',
+              failureCode: 'PLUGIN_CATALOG_UNAVAILABLE',
+              message: 'The plugin directory is unavailable.',
+            };
+          }
+          const snapshot = await options.communityCatalog.load({ refresh: false });
+          const entry = snapshot.catalog.plugins.find((item) => item.id === request.pluginId);
+          if (entry === undefined) {
+            return {
+              ok: false,
+              code: 'operation-failed',
+              failureCode: 'PLUGIN_COMMUNITY_ENTRY_INVALID',
+              message: 'This plugin is not listed in the official directory.',
+            };
+          }
+          nextVersion = entry.version;
+          nextRuntimeMode = entry.runtimeMode;
+          const repository = `https://github.com/${entry.repo}`;
+          const [remoteManifest, releases] = await Promise.all([
+            fetchRemotePluginManifest(repository, entry.releaseTag, options.fetchImpl),
+            createGitHubPluginClient(options.fetchImpl).listReleases(repository).catch(() => []),
+          ]);
+          const matchedRelease = releases.find((rel) => rel.tagName === entry.releaseTag);
+          if (matchedRelease?.body !== undefined) {
+            changelog = matchedRelease.body;
+          }
+          if (remoteManifest !== undefined) {
+            nextPermissions = [...remoteManifest.permissions];
+            nextRuntimeMode = remoteManifest.runtime.mode;
+            permissionsVerified = true;
+          }
+        } else {
+          const client = createGitHubPluginClient(options.fetchImpl);
+          const available = await options.manager.findGitHubAvailableUpdate({
+            package: currentPkg,
+            client,
+          });
+          if (available === undefined) {
+            return {
+              ok: false,
+              code: 'operation-failed',
+              failureCode: 'PLUGIN_ARCHIVE_INVALID',
+              message: 'No newer compatible GitHub Release asset is available.',
+            };
+          }
+          nextVersion = available.version;
+          changelog = available.changelog;
+          if (currentPkg.lock.source.kind === 'github') {
+            const remoteManifest = await fetchRemotePluginManifest(
+              currentPkg.lock.source.repository,
+              available.tag,
+              options.fetchImpl,
+            );
+            if (remoteManifest !== undefined) {
+              nextPermissions = [...remoteManifest.permissions];
+              nextRuntimeMode = remoteManifest.runtime.mode;
+              permissionsVerified = true;
+            }
+          }
+        }
+
+        const diff = diffPluginPermissions({
+          currentPermissions,
+          nextPermissions,
+          currentRuntimeMode,
+          nextRuntimeMode,
+        });
+        return {
+          ok: true,
+          updatePreview: {
+            pluginId: currentPkg.lock.pluginId,
+            pluginName: currentPkg.manifest.name,
+            currentVersion: currentPkg.lock.version,
+            nextVersion,
+            currentRuntimeMode,
+            nextRuntimeMode,
+            runtimeModeEscalated: diff.runtimeModeEscalated,
+            currentPermissions,
+            nextPermissions,
+            addedPermissions: [...diff.added],
+            removedPermissions: [...diff.removed],
+            permissionsVerified,
+            ...(changelog === undefined ? {} : { changelog }),
+          },
+        };
+      }
 
       if (request.type === 'plugin-manager.ui-storage-get'
         || request.type === 'plugin-manager.ui-storage-set') {
@@ -587,6 +850,112 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
           return { ok: true, value: (result as { value?: unknown }).value ?? null };
         }
         return { ok: true, saved: true };
+      }
+
+      if (request.type === 'plugin-manager.ui-document-read'
+        || request.type === 'plugin-manager.ui-document-write'
+        || request.type === 'plugin-manager.ui-document-delete'
+        || request.type === 'plugin-manager.ui-document-list') {
+        const storage = options.storageStore;
+        const permissions = options.activationCoordinator?.pluginUiStoragePermissions({
+          libraryId: request.libraryId,
+          pluginId: request.pluginId,
+          pluginInstanceId: request.pluginInstanceId,
+        });
+        if (storage === undefined || permissions === undefined || libraryDirectory === undefined) {
+          return { ok: false, code: 'operation-failed' };
+        }
+        const operation = request.type === 'plugin-manager.ui-document-read'
+          ? 'read-document'
+          : request.type === 'plugin-manager.ui-document-write'
+            ? 'write-document'
+            : request.type === 'plugin-manager.ui-document-delete'
+              ? 'delete-document'
+              : 'list-documents';
+        const result = await storage.execute({
+          operation,
+          scope: request.scope ?? 'library',
+          pluginId: request.pluginId,
+          libraryId: request.libraryId,
+          libraryDirectory,
+          ...('documentId' in request ? { documentId: request.documentId } : {}),
+          ...(request.type === 'plugin-manager.ui-document-write' ? { value: request.value } : {}),
+          permissions,
+        });
+        if (request.type === 'plugin-manager.ui-document-read') {
+          return { ok: true, value: (result as { value?: unknown }).value ?? null };
+        }
+        if (request.type === 'plugin-manager.ui-document-delete') {
+          return { ok: true, deleted: (result as { deleted?: boolean }).deleted === true };
+        }
+        if (request.type === 'plugin-manager.ui-document-list') {
+          return { ok: true, documents: (result as { documents?: string[] }).documents ?? [] };
+        }
+        return { ok: true, saved: true };
+      }
+
+      if (request.type === 'plugin-manager.ui-asset-data-get'
+        || request.type === 'plugin-manager.ui-asset-data-set'
+        || request.type === 'plugin-manager.ui-asset-data-delete'
+        || request.type === 'plugin-manager.ui-asset-data-list') {
+        const permissions = options.activationCoordinator?.pluginUiStoragePermissions({
+          libraryId: request.libraryId,
+          pluginId: request.pluginId,
+          pluginInstanceId: request.pluginInstanceId,
+        });
+        if (permissions === undefined || options.pluginAssetData === undefined) {
+          return { ok: false, code: 'operation-failed' };
+        }
+        const needsWrite = request.type === 'plugin-manager.ui-asset-data-set'
+          || request.type === 'plugin-manager.ui-asset-data-delete';
+        const requiredPermission = needsWrite ? 'storage.write' : 'storage.read';
+        if (!permissions.includes(requiredPermission)) {
+          return {
+            ok: false,
+            code: 'operation-failed',
+            failureCode: 'PLUGIN_STORAGE_PERMISSION',
+            message: `This plugin did not declare the ${requiredPermission} permission.`,
+          };
+        }
+        const operation = request.type === 'plugin-manager.ui-asset-data-get'
+          ? 'get'
+          : request.type === 'plugin-manager.ui-asset-data-set'
+            ? 'set'
+            : request.type === 'plugin-manager.ui-asset-data-delete'
+              ? 'delete'
+              : 'list';
+        const outcome = await options.pluginAssetData({
+          operation,
+          libraryId: request.libraryId,
+          assetId: request.assetId,
+          pluginId: request.pluginId,
+          ...('key' in request ? { key: request.key } : {}),
+          ...(request.type === 'plugin-manager.ui-asset-data-set' ? { value: request.value } : {}),
+        });
+        if (!outcome.ok) {
+          return {
+            ok: false,
+            code: 'operation-failed',
+            ...(outcome.failureCode === undefined ? {} : { failureCode: outcome.failureCode }),
+            ...(outcome.message === undefined ? {} : { message: outcome.message }),
+          };
+        }
+        if (operation === 'get') return { ok: true, value: outcome.value ?? null };
+        if (operation === 'delete') return { ok: true, deleted: outcome.deleted === true };
+        if (operation === 'list') return { ok: true, keys: outcome.keys ?? [] };
+        return { ok: true, saved: true };
+      }
+
+      if (request.type === 'plugin-manager.list-preview-providers') {
+        const providers = (options.activationCoordinator?.listActiveProviders(request.libraryId) ?? [])
+          .filter((provider) => provider.kind === 'preview')
+          .map((provider) => ({
+            id: provider.providerId,
+            pluginId: provider.pluginId,
+            ...(provider.extensions === undefined ? {} : { extensions: [...provider.extensions] }),
+            ...(provider.mimeTypes === undefined ? {} : { mimeTypes: [...provider.mimeTypes] }),
+          }));
+        return { ok: true, previewProviders: providers };
       }
 
       if (request.type === 'plugin-manager.list-contributions') {
@@ -657,6 +1026,7 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
           ...(request.folderIds === undefined ? {} : { folderIds: request.folderIds }),
           ...(request.collectionIds === undefined ? {} : { collectionIds: request.collectionIds }),
           ...(request.invocation === undefined ? {} : { invocation: request.invocation }),
+          ...(request.input === undefined ? {} : { input: request.input, timeoutMs: 30_000 }),
         });
         if (result.complete.status !== 'succeeded') {
           const message = pluginCommandFailureMessage(result.complete.errorDetail);
@@ -667,7 +1037,11 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
             ...(message === undefined ? {} : { message }),
           };
         }
-        return { ok: true, executed: true };
+        return {
+          ok: true,
+          executed: true,
+          ...(result.complete.data === undefined ? {} : { data: result.complete.data }),
+        };
       }
       if (request.type === 'plugin-manager.search-providers') {
         if (options.searchProviders === undefined) return { ok: false, code: 'operation-failed' };
@@ -848,7 +1222,7 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
         );
         installOperations.set(operationId, operation);
         try {
-          await options.manager.installFromCommunity({
+          const installResult = await options.manager.installFromCommunity({
             pluginId: entry.id,
             repository: `https://github.com/${entry.repo}`,
             releaseTag: entry.releaseTag,
@@ -856,11 +1230,25 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
             assetFileName: asset.fileName,
             sha256: asset.sha256,
             scope: request.scope,
-            libraryDirectory,
+            libraryDirectory: request.scope === 'library' ? libraryDirectory : undefined,
             client: createGitHubPluginClient(options.fetchImpl),
             signal: operation.signal,
             downloadOptions: operation.downloadOptions(),
           });
+          if (request.enableAfterInstall === true && libraryId !== undefined) {
+            if (request.scope === 'library') {
+              await options.manager.recordTrust({
+                package: installResult.package,
+                decision: 'trusted',
+              });
+            }
+            await options.manager.chooseResolution({
+              libraryId,
+              pluginId: installResult.package.lock.pluginId,
+              selection: request.scope === 'user' ? 'use-global' : 'use-library',
+              packageHash: installResult.package.lock.packageHash,
+            });
+          }
           operation.setCompleted();
         } catch (error) {
           if (operation.stopped || error instanceof PluginInstallCancelledError) {
@@ -925,6 +1313,13 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
         if (pluginPackage === undefined) return { ok: false, code: 'operation-failed' };
         await options.manager.recordTrust({ package: pluginPackage, decision: request.decision });
       } else if (request.type === 'plugin-manager.resolve') {
+        if (request.selection === 'disabled') {
+          await options.activationCoordinator?.teardownPlugin({
+            pluginId: request.pluginId,
+            ...(request.propagateUserScoped === true ? {} : { libraryId: request.libraryId }),
+            reason: 'resolution-changed',
+          });
+        }
         await options.manager.chooseResolution({
           libraryId: request.libraryId,
           pluginId: request.pluginId,
@@ -947,12 +1342,35 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
           pluginId: request.pluginId,
         });
       } else if (request.type === 'plugin-manager.uninstall') {
+        await options.activationCoordinator?.teardownPlugin({
+          pluginId: request.pluginId,
+          ...(request.scope === 'library' && libraryId !== undefined ? { libraryId } : {}),
+          reason: 'resolution-changed',
+        });
         await options.manager.uninstall({
           scope: request.scope,
-          libraryDirectory,
+          libraryDirectory: request.scope === 'library' ? libraryDirectory : undefined,
           libraryId,
           pluginId: request.pluginId,
           version: request.version,
+        });
+        if (request.purgeData === true) {
+          await cleanupPluginData({
+            userDataDirectory: options.manager.userDataDirectory,
+            pluginId: request.pluginId,
+            scope: request.scope,
+            ...(libraryDirectory === undefined ? {} : { libraryDirectory }),
+            ...(libraryId === undefined ? {} : { libraryId }),
+          });
+        }
+      } else if (request.type === 'plugin-manager.change-scope') {
+        await options.manager.changeScope({
+          pluginId: request.pluginId,
+          version: request.version,
+          fromScope: request.fromScope,
+          toScope: request.toScope,
+          libraryId: request.libraryId,
+          libraryDirectory: libraryDirectory!,
         });
       }
 
@@ -1043,6 +1461,7 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
                 version: found.version,
                 tag: found.tag,
                 assetName: found.assetName,
+                ...(found.changelog === undefined ? {} : { changelog: found.changelog }),
               };
             }
           } catch (error) {

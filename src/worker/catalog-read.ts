@@ -1,15 +1,24 @@
 import path from 'node:path';
 
-import type { AssetSummary, BrowseLayoutEntry, FilterClause, SearchExpressionNode, SearchScope, SortDefinition } from '../shared/asset-types';
+import {
+  parseStoredSpriteSheet,
+  type AssetSummary,
+  type BrowseLayoutEntry,
+  type FilterClause,
+  type SearchExpressionNode,
+  type SearchScope,
+  type SortDefinition,
+} from '../shared/asset-types';
 import { parseLinkedVirtualFolderId } from '../shared/linked-folder-tree';
 import { colorFilterSql, parseColorFilterValues } from '../shared/color-filter-presets';
 import { knownProductFormatExtensionsDotless } from '../shared/product-format-extensions';
 import {
   expandFormatFilterTokens,
+  formatFilterHasSpriteToken,
   formatFilterHasUnknownToken,
 } from '../shared/text-media';
 import { IMAGE_EXTENSIONS, ONLINE_VIDEO_EXTENSIONS, VIDEO_EXTENSIONS } from '../shared/media-formats';
-import { isSourceDirectPreview } from '../shared/preview-policy';
+import { resolveSourceDirectRoute } from '../shared/asset-preview';
 import {
   formatImageSequenceDisplayName,
   parseImageSequenceFileName,
@@ -40,6 +49,20 @@ export interface CatalogReadConnection {
 }
 
 export type CatalogSearchGroup = SearchClause[];
+
+/** Exact filename-prefix predicate; search-index text is already NFKC normalized. */
+export function buildCatalogFilenamePrefixWhere(
+  prefix: string,
+  hasSearchIndex: boolean,
+): { sql: string; params: string[] } {
+  const escapedPrefix = `${normalizeSearchText(prefix).replace(/[\\%_]/gu, '\\$&')}%`;
+  return {
+    sql: hasSearchIndex
+      ? "sc.filename LIKE ? ESCAPE '\\'"
+      : "serpent_normalize_search_text(serpent_asset_filename(a.relative_file_path)) LIKE ? ESCAPE '\\'",
+    params: [escapedPrefix],
+  };
+}
 
 const SEARCH_INDEX_FIELDS = [
   'filename',
@@ -289,17 +312,66 @@ const PIXEL_MEDIA_EXTENSIONS: readonly string[] = [
   ...VIDEO_EXTENSIONS,
 ];
 
-const PIXEL_MEDIA_EXTENSION_LIKES = PIXEL_MEDIA_EXTENSIONS
-  .map(() => 'LOWER(a.relative_file_path) LIKE ?')
-  .join(' OR ');
+const PIXEL_MEDIA_EXTENSIONS_DOTLESS: readonly string[] = PIXEL_MEDIA_EXTENSIONS.map((ext) =>
+  ext.startsWith('.') ? ext.slice(1).toLowerCase() : ext.toLowerCase(),
+);
+
+function buildCatalogExtensionPredicate(
+  dotlessExtensions: readonly string[],
+  options: { hasNormalizedExtension: boolean; nullSafeBoolean: boolean },
+): { sql: string; params: string[] } {
+  if (!options.hasNormalizedExtension) {
+    return {
+      sql: `(${dotlessExtensions.map(() => 'LOWER(a.relative_file_path) LIKE ?').join(' OR ')})`,
+      params: dotlessExtensions.map((ext) => `%.${ext.toLowerCase()}`),
+    };
+  }
+  const singleDot: string[] = [];
+  const multiDot: string[] = [];
+  for (const raw of dotlessExtensions) {
+    const ext = raw.toLowerCase();
+    if (ext.includes('.')) {
+      multiDot.push(`%.${ext}`);
+    } else {
+      singleDot.push(`.${ext}`);
+    }
+  }
+  const clauses: string[] = [];
+  const params: string[] = [];
+  if (singleDot.length > 0) {
+    const colExpr = options.nullSafeBoolean
+      ? "COALESCE(a.normalized_extension, '')"
+      : 'a.normalized_extension';
+    clauses.push(`${colExpr} IN (${singleDot.map(() => '?').join(',')})`);
+    params.push(...singleDot);
+  }
+  if (multiDot.length > 0) {
+    for (const pattern of multiDot) {
+      clauses.push('LOWER(a.relative_file_path) LIKE ?');
+      params.push(pattern);
+    }
+  }
+  return {
+    sql: clauses.length === 1 ? `(${clauses[0]!})` : `(${clauses.join(' OR ')})`,
+    params,
+  };
+}
 
 export function buildCatalogFilterWhere(
   filters: FilterClause[],
-  options: { hasAiContent: boolean; hasAiAssetTags: boolean } = {
+  options: {
+    hasAiContent: boolean;
+    hasAiAssetTags: boolean;
+    hasAssetCreatedAt?: boolean;
+    hasRevisionModifiedAt?: boolean;
+    hasNormalizedExtension?: boolean;
+  } = {
     hasAiContent: true,
     hasAiAssetTags: true,
+    hasNormalizedExtension: false,
   },
 ): { sql: string; params: unknown[] } {
+  const hasNormalizedExtension = options.hasNormalizedExtension === true;
   const conditions: string[] = [];
   const params: unknown[] = [];
 
@@ -313,6 +385,30 @@ export function buildCatalogFilterWhere(
         conditions.push(`(${built.sql})`);
         params.push(...built.params);
       }
+      continue;
+    }
+    if (filter.field === 'asset_date') {
+      const column = filter.dateField === 'created_at' ? 'a.created_at' : 'r.modified_at';
+      const columnAvailable = filter.dateField === 'created_at'
+        ? options.hasAssetCreatedAt !== false
+        : options.hasRevisionModifiedAt !== false;
+      if (!columnAvailable) {
+        // Older/corrupt catalogs may lack the optional revision date column.
+        // Keep the filter safe and explicit instead of referencing a missing
+        // column or silently returning every asset.
+        conditions.push('(0 = 1)');
+        continue;
+      }
+      const bounds: string[] = [];
+      if (filter.min !== null) {
+        bounds.push(`${column} >= ?`);
+        params.push(filter.min);
+      }
+      if (filter.maxExclusive !== null) {
+        bounds.push(`${column} < ?`);
+        params.push(filter.maxExclusive);
+      }
+      conditions.push(`(${bounds.join(' AND ')})`);
       continue;
     }
     if ('ranges' in filter) {
@@ -335,11 +431,15 @@ export function buildCatalogFilterWhere(
       // the column: the range expression is emitted once per bound, and a
       // parameterized expression must not be inlined twice.
       const isResolutionFilter = filter.field === 'long_edge';
-      const pixelMediaPredicate = `(${PIXEL_MEDIA_EXTENSION_LIKES})`;
+      const pixelBuilt = isResolutionFilter
+        ? buildCatalogExtensionPredicate(PIXEL_MEDIA_EXTENSIONS_DOTLESS, {
+            hasNormalizedExtension,
+            nullSafeBoolean: Boolean(filter.exclude),
+          })
+        : { sql: '', params: [] };
+      const pixelMediaPredicate = pixelBuilt.sql;
       if (isResolutionFilter) {
-        for (const extension of PIXEL_MEDIA_EXTENSIONS) {
-          params.push(`%.${extension.slice(1)}`);
-        }
+        params.push(...pixelBuilt.params);
       }
       const rangeClauses = filter.ranges.map((range) => {
         const bounds: string[] = [];
@@ -385,18 +485,28 @@ export function buildCatalogFilterWhere(
       case 'format': {
         const formatValues = expandFormatFilterTokens(filter.values);
         const wantsUnknown = formatFilterHasUnknownToken(filter.values);
-        if (formatValues.length === 0 && !wantsUnknown) break;
+        const wantsSprite = formatFilterHasSpriteToken(filter.values);
+        if (formatValues.length === 0 && !wantsUnknown && !wantsSprite) break;
         const parts: string[] = [];
         if (formatValues.length > 0) {
-          const likes = formatValues.map(() => 'LOWER(a.relative_file_path) LIKE ?');
-          parts.push(`(${likes.join(' OR ')})`);
-          for (const value of formatValues) params.push(`%.${value.toLowerCase()}`);
+          const built = buildCatalogExtensionPredicate(formatValues, {
+            hasNormalizedExtension,
+            nullSafeBoolean: Boolean(filter.exclude),
+          });
+          parts.push(built.sql);
+          params.push(...built.params);
+        }
+        if (wantsSprite) {
+          parts.push('(m.sprite_sheet IS NOT NULL AND m.sprite_sheet != \'\')');
         }
         if (wantsUnknown) {
           const known = knownProductFormatExtensionsDotless();
-          const knownLikes = known.map(() => 'LOWER(a.relative_file_path) LIKE ?');
-          parts.push(`NOT (${knownLikes.join(' OR ')})`);
-          for (const value of known) params.push(`%.${value}`);
+          const builtKnown = buildCatalogExtensionPredicate(known, {
+            hasNormalizedExtension,
+            nullSafeBoolean: true,
+          });
+          parts.push(`NOT ${builtKnown.sql}`);
+          params.push(...builtKnown.params);
         }
         const combined = parts.join(' OR ');
         conditions.push(filter.exclude ? `NOT (${combined})` : `(${combined})`);
@@ -830,6 +940,7 @@ export interface CatalogAssetSummaryRow {
   artifact_width?: number | null;
   artifact_height?: number | null;
   artifact_duration_ms?: number | null;
+  sprite_sheet?: string | null;
 }
 
 /**
@@ -855,15 +966,16 @@ export function catalogAssetSummaryFromRow(
   const mediaType = row.media_type ?? 'other';
   const width = knownPixelDimension(row.artifact_width);
   const height = knownPixelDimension(row.artifact_height);
-  const sourceDirect = row.availability === 'available'
-    && !row.deleted_at
-    && isSourceDirectPreview({
-      fileName: row.relative_file_path,
-      mediaType,
-      byteSize: row.byte_size,
-      width,
-      height,
-    });
+  const sourceDirectRoute = resolveSourceDirectRoute({
+    fileName: row.relative_file_path,
+    mediaType,
+    byteSize: row.byte_size,
+    width,
+    height,
+    revisionId: row.current_revision_id,
+    availability: row.availability,
+    deletedAt: row.deleted_at,
+  });
   return {
     assetId: row.asset_id,
     locationKind: row.location_kind,
@@ -883,12 +995,13 @@ export function catalogAssetSummaryFromRow(
     remainingDays,
     thumbnailStatus: row.thumbnail_status ?? null,
     thumbnailArtifactId: row.thumbnail_artifact_id ?? null,
-    ...(sourceDirect ? { previewKind: 'source' as const, previewRevisionId: row.current_revision_id } : {}),
+    ...(sourceDirectRoute ?? {}),
     mediaType,
     width,
     height,
     durationMs: row.artifact_duration_ms ?? null,
     sequence: null,
+    spriteSheet: parseStoredSpriteSheet(row.sprite_sheet),
   };
 }
 
@@ -912,15 +1025,16 @@ export function catalogBrowseLayoutEntryFromRow(
 ): BrowseLayoutEntry {
   const width = knownPixelDimension(row.layout_width);
   const height = knownPixelDimension(row.layout_height);
-  const sourceDirect = row.layout_availability === 'available'
-    && !row.layout_deleted_at
-    && isSourceDirectPreview({
-      fileName: row.relative_file_path,
-      mediaType,
-      byteSize: row.layout_byte_size ?? 0,
-      width,
-      height,
-    });
+  const sourceDirectRoute = resolveSourceDirectRoute({
+    fileName: row.relative_file_path,
+    mediaType,
+    byteSize: row.layout_byte_size ?? 0,
+    width,
+    height,
+    revisionId: row.layout_revision_id,
+    availability: row.layout_availability,
+    deletedAt: row.layout_deleted_at,
+  });
   const entry: Record<string, unknown> = {
     assetId: row.asset_id,
     width,
@@ -930,9 +1044,9 @@ export function catalogBrowseLayoutEntryFromRow(
     relativeFilePath: row.relative_file_path,
     mediaType,
   };
-  if (sourceDirect) {
-    entry.previewKind = 'source';
-    entry.previewRevisionId = row.layout_revision_id ?? null;
+  if (sourceDirectRoute) {
+    entry.previewKind = sourceDirectRoute.previewKind;
+    entry.previewRevisionId = sourceDirectRoute.previewRevisionId;
   }
   if (row.layout_byte_size != null) entry.byteSize = row.layout_byte_size;
   if (row.layout_modified_at != null) entry.modifiedAt = row.layout_modified_at;
@@ -1013,20 +1127,16 @@ export function foldCatalogImageSequenceSummaries(input: {
       currentRevisionId: row.current_revision_id,
       frameNumber: row.frame_number,
       thumbnailArtifactId: artifacts.get(row.asset_id)?.artifactId ?? null,
-      ...(row.availability === 'available'
-        && !row.deleted_at
-        && isSourceDirectPreview({
-          fileName: row.relative_file_path,
-          mediaType: 'image',
-          byteSize: row.byte_size,
-          width: row.source_width,
-          height: row.source_height,
-        })
-        ? {
-            previewKind: 'source' as const,
-            previewRevisionId: row.current_revision_id,
-          }
-        : {}),
+      ...(resolveSourceDirectRoute({
+        fileName: row.relative_file_path,
+        mediaType: 'image',
+        byteSize: row.byte_size,
+        width: row.source_width,
+        height: row.source_height,
+        revisionId: row.current_revision_id,
+        availability: row.availability,
+        deletedAt: row.deleted_at,
+      }) ?? {}),
     });
     current.frameCount = current.frames.length;
     sequences.set(row.primary_asset_id, current);
@@ -1070,11 +1180,23 @@ const VIDEO_POSTER_KIND_SQL = `CASE
             ELSE 'thumbnail'
           END`;
 
+const VIDEO_POSTER_NORMALIZED_KIND_SQL = `CASE
+            WHEN a.normalized_extension IN (${[...VIDEO_EXTENSIONS, ...ONLINE_VIDEO_EXTENSIONS]
+              .map((extension) => `'${extension.toLowerCase()}'`)
+              .join(', ')})
+            THEN 'video_poster'
+            ELSE 'thumbnail'
+          END`;
+
 export function readCatalogThumbnailArtifacts(
   connection: CatalogReadConnection,
   assetIds: readonly string[],
+  options?: { hasNormalizedExtension?: boolean },
 ): Map<string, CatalogThumbnailArtifact> {
   if (assetIds.length === 0) return new Map();
+  const kindSql = options?.hasNormalizedExtension
+    ? VIDEO_POSTER_NORMALIZED_KIND_SQL
+    : VIDEO_POSTER_KIND_SQL;
   const rows = sqliteAllInChunks<string, {
     asset_id: string;
     thumbnail_status: 'ready' | 'pending' | 'generating' | 'failed' | null;
@@ -1094,7 +1216,7 @@ export function readCatalogThumbnailArtifacts(
          FROM assets a
          LEFT JOIN revision_artifacts ra
            ON ra.revision_id = a.current_revision_id
-          AND ra.kind = ${VIDEO_POSTER_KIND_SQL}
+          AND ra.kind = ${kindSql}
           AND ra.invalidated_at IS NULL
          LEFT JOIN revision_artifacts video_meta
            ON video_meta.revision_id = a.current_revision_id

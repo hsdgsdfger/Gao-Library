@@ -103,9 +103,24 @@ export type PluginTrustedHostCommandHandler = (
 ) => Promise<unknown>;
 
 export type PluginTrustedStorageHandler = (input: {
-  operation: 'get' | 'set' | 'delete' | 'list' | 'get-directory';
+  operation:
+    | 'get'
+    | 'set'
+    | 'delete'
+    | 'list'
+    | 'get-directory'
+    | 'read-document'
+    | 'write-document'
+    | 'delete-document'
+    | 'list-documents'
+    | 'asset-data-get'
+    | 'asset-data-set'
+    | 'asset-data-delete'
+    | 'asset-data-list';
   scope?: 'library' | 'user';
   key?: string;
+  documentId?: string;
+  assetId?: string;
   value?: unknown;
   context: {
     instanceId: string;
@@ -144,6 +159,7 @@ type TrackedInstance = {
 export class PluginTrustedRuntimeSupervisor {
   #instances = new Map<string, TrackedInstance>();
   #pendingHookDecisions = new Map<string, {
+    instanceId: string;
     resolve(decision: PluginHookDecision): void;
     timer: ReturnType<typeof setTimeout>;
   }>();
@@ -154,10 +170,12 @@ export class PluginTrustedRuntimeSupervisor {
   #jobOwners = new Map<string, string>();
   #ignoredJobCompletions = new Set<string>();
   #pendingProviderCompletions = new Map<string, {
+    instanceId: string;
     resolve(result: PluginProviderBatchResult): void;
     timer: ReturnType<typeof setTimeout>;
   }>();
   #pendingSearches = new Map<string, {
+    instanceId: string;
     onChunk: (chunk: PluginSearchChunk) => void;
     resolve(complete: PluginSearchComplete): void;
     timer: ReturnType<typeof setTimeout>;
@@ -166,6 +184,7 @@ export class PluginTrustedRuntimeSupervisor {
   #pendingCommandCompletions = new Map<string, PluginCommandTimeoutHandle & {
     resolve(complete: PluginCommandComplete): void;
   }>();
+  #deactivationWaiters = new Map<string, Array<() => void>>();
 
   constructor(
     private readonly options: {
@@ -306,6 +325,44 @@ export class PluginTrustedRuntimeSupervisor {
     }, graceMs);
   }
 
+  /**
+   * Gracefully deactivates a trusted plugin instance and awaits its
+   * shutdown (either via dispose ack, process exit, or grace timeout).
+   */
+  deactivateAndWait(
+    instanceId: string,
+    reason: PluginRuntimeDeactivateReason,
+    timeoutMs?: number,
+  ): Promise<void> {
+    if (!this.#instances.has(instanceId)) return Promise.resolve();
+    const effectiveTimeout = timeoutMs ?? (this.options.deactivateGraceMs ?? 5_000) + 500;
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        const current = this.#instances.get(instanceId);
+        if (current !== undefined) {
+          try {
+            current.child.kill();
+          } catch {
+            // Child may already be gone.
+          }
+          this.#clearTracked(instanceId);
+        }
+        done();
+      }, effectiveTimeout);
+      const waiters = this.#deactivationWaiters.get(instanceId) ?? [];
+      waiters.push(done);
+      this.#deactivationWaiters.set(instanceId, waiters);
+      this.deactivate(instanceId, reason);
+    });
+  }
+
   deactivateLibrary(libraryId: string, reason: PluginRuntimeDeactivateReason): void {
     for (const [instanceId, tracked] of this.#instances) {
       if (tracked.instanceScope === 'library' && tracked.libraryId === libraryId) {
@@ -374,6 +431,7 @@ export class PluginTrustedRuntimeSupervisor {
         resolve({ decision: { action: 'allow' }, timedOut: true });
       }, input.timeoutMs);
       this.#pendingHookDecisions.set(input.invoke.invokeId, {
+        instanceId: input.instanceId,
         resolve: (decision) => resolve({ decision, timedOut: false }),
         timer,
       });
@@ -481,6 +539,7 @@ export class PluginTrustedRuntimeSupervisor {
         });
       }, input.timeoutMs);
       this.#pendingProviderCompletions.set(input.invoke.invokeId, {
+        instanceId: input.instanceId,
         resolve: (result) => resolve({ result, timedOut: false }),
         timer,
       });
@@ -561,6 +620,7 @@ export class PluginTrustedRuntimeSupervisor {
       };
       input.signal?.addEventListener('abort', abort, { once: true });
       this.#pendingSearches.set(input.request.invokeId, {
+        instanceId: input.instanceId,
         onChunk: input.onChunk ?? (() => undefined),
         resolve: (complete) => settle(complete, false),
         timer,
@@ -780,6 +840,47 @@ export class PluginTrustedRuntimeSupervisor {
     const tracked = this.#instances.get(instanceId);
     if (tracked === undefined) return;
     this.#settlePendingJobs(instanceId, termination);
+    for (const [invokeId, pending] of this.#pendingCommandCompletions) {
+      if (pending.instanceId !== instanceId) continue;
+      clearPluginCommandTimeout(pending);
+      this.#pendingCommandCompletions.delete(invokeId);
+      pending.resolve({
+        invokeId,
+        status: 'failed',
+        errorCode: 'PLUGIN_COMMAND_INSTANCE_UNAVAILABLE',
+        errorDetail: termination.errorDetail,
+      });
+    }
+    for (const [invokeId, pending] of this.#pendingHookDecisions) {
+      if (pending.instanceId !== instanceId) continue;
+      clearTimeout(pending.timer);
+      this.#pendingHookDecisions.delete(invokeId);
+      pending.resolve({ action: 'allow' });
+    }
+    for (const [invokeId, pending] of this.#pendingProviderCompletions) {
+      if (pending.instanceId !== instanceId) continue;
+      clearTimeout(pending.timer);
+      this.#pendingProviderCompletions.delete(invokeId);
+      pending.resolve({
+        invokeId,
+        status: 'failed',
+        values: [],
+        errorCode: 'PLUGIN_PROVIDER_RUNTIME_UNAVAILABLE',
+        errorDetail: termination.errorDetail,
+      });
+    }
+    for (const [invokeId, pending] of this.#pendingSearches) {
+      if (pending.instanceId !== instanceId) continue;
+      clearTimeout(pending.timer);
+      pending.signalCleanup?.();
+      this.#pendingSearches.delete(invokeId);
+      pending.resolve({
+        invokeId,
+        status: 'failed',
+        errorCode: 'PLUGIN_SEARCH_RUNTIME_UNAVAILABLE',
+        errorDetail: termination.errorDetail,
+      });
+    }
     this.#stopHeartbeatWatch(tracked);
     if (tracked.readyTimer !== undefined) clearTimeout(tracked.readyTimer);
     if (tracked.activateTimer !== undefined) clearTimeout(tracked.activateTimer);
@@ -787,6 +888,11 @@ export class PluginTrustedRuntimeSupervisor {
     tracked.deactivationTimer = undefined;
     this.#failActivate(tracked, new Error('Trusted plugin host ended before activate completed.'));
     this.#instances.delete(instanceId);
+    const waiters = this.#deactivationWaiters.get(instanceId);
+    if (waiters !== undefined) {
+      this.#deactivationWaiters.delete(instanceId);
+      for (const resolve of waiters) resolve();
+    }
   }
 
   #onExit(instanceId: string): void {
@@ -822,7 +928,10 @@ export class PluginTrustedRuntimeSupervisor {
   #onMessage(instanceId: string, raw: unknown): void {
     const tracked = this.#instances.get(instanceId);
     if (tracked === undefined) return;
-    const payload = typeof raw === 'object' && raw !== null && 'data' in raw
+    const payload = typeof raw === 'object'
+      && raw !== null
+      && !('type' in raw)
+      && 'data' in raw
       ? (raw as { data: unknown }).data
       : raw;
     const protocol = parsePluginTrustedChildMessage(payload);
@@ -1143,6 +1252,8 @@ export class PluginTrustedRuntimeSupervisor {
             : 'library'
         ),
         ...(message.key === undefined ? {} : { key: message.key }),
+        ...(message.documentId === undefined ? {} : { documentId: message.documentId }),
+        ...(message.assetId === undefined ? {} : { assetId: message.assetId }),
         ...(message.value === undefined ? {} : { value: message.value }),
         context: {
           instanceId: message.instanceId,

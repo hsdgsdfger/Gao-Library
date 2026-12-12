@@ -44,8 +44,14 @@ import {
   type TagSuggestion,
 } from "./tag-suggestions";
 import { useLocale } from "./i18n";
+import { Switch } from "./ui/primitives/Switch";
+import {
+  DEFAULT_SPRITE_SHEET,
+  detectSpriteSheetFromImageUrl,
+} from "./sprite-sheet-playback";
 
-import type { AssetSummary, AssetMetadataResult, ExtractedVideoMetadata, TagSummary } from "../shared/asset-types";
+import type { AssetSummary, AssetMetadataResult, ExtractedVideoMetadata, SpriteSheetMetadata, TagSummary } from "../shared/asset-types";
+import { assetSourcePreviewUrl } from "../shared/asset-preview";
 import {
   isEmbeddedImageMetadataExtension,
   mediaTypeHasPixelResolution,
@@ -63,6 +69,7 @@ import {
   type EmbeddedMetadataField,
 } from "./video-metadata-format";
 import { buildFontInspectorRows } from "./font-inspector-rows";
+import { buildModelInspectorRows } from "./model-inspector-rows";
 import { isGifDisplayName } from "./gif-player-controls";
 import {
   isCardHoverPreviewable,
@@ -80,6 +87,12 @@ import { sequencePreviewIntervalMs } from "./image-sequence-preview";
 import { inspectorHeroPreviewKind } from "./inspector-hero-preview";
 import { PaneSurface } from "./ui/surfaces";
 import { isCorruptAsset } from "./availability-affordance";
+import { SpritePreviewCanvas } from "./SpritePreviewCanvas";
+import {
+  isSpriteEligibleAsset,
+  normalizeSpriteSheetInput,
+  SPRITE_SHEET_LIMITS,
+} from "./sprite-sheet-playback";
 import {
   buildRawImageMetadataRows,
   type RawMetadataField,
@@ -223,11 +236,13 @@ export interface InspectorPanelProps {
   pluginContributionRefreshKey?: string | null;
   /** Re-read progressive extracted metadata after a secondary job commits. */
   extractedMetadataRefreshKey?: number;
+  onSaveSpriteSheet?: (spriteSheet: SpriteSheetMetadata | null) => void;
   /** Canvas folder selection, or the folder currently open when nothing is selected. */
   folderInspector?: {
     entries: FolderBrowseEntry[];
     appearance?: EntityAppearance | null;
     byteSize: number | null;
+    onRelinkFolder?: (folderId: string) => void;
   } | null;
 }
 
@@ -295,6 +310,28 @@ function InspectorHeroSinglePreview({
         <Icon name="file" size={20} />
       </div>
     );
+  }
+
+  if (asset.spriteSheet && library) {
+    const spriteUrl =
+      assetSourcePreviewUrl(library.libraryId, asset.assetId, asset.currentRevisionId)
+      || previewSrc
+      || "";
+    if (spriteUrl) {
+      return (
+        <div className="inspector-hero-preview inspector-hero-sequence-preview">
+          <div className="inspector-hero-face" {...cardFeelTiltProps}>
+            <SpritePreviewCanvas
+              alt={asset.displayName}
+              className="sprite-preview-canvas"
+              playing={!asset.deletedAt && asset.availability !== "missing"}
+              sprite={asset.spriteSheet}
+              src={spriteUrl}
+            />
+          </div>
+        </div>
+      );
+    }
   }
 
   if (live.kind === "video" && live.url) {
@@ -643,6 +680,188 @@ function tagColor(tagId: string) {
   return TAG_CHIP_COLORS[Math.abs(hash) % TAG_CHIP_COLORS.length];
 }
 
+/**
+ * Inspector section for editing Sprite Sheet grid parameters (`rows`, `cols`,
+ * `frameCount`, `fps`) or disabling sprite mode when active.
+ */
+function InspectorSpriteSheetSection({
+  asset,
+  disabled,
+  libraryId,
+  onSave,
+}: {
+  asset: AssetSummary;
+  disabled: boolean;
+  libraryId: string | null;
+  onSave: (spriteSheet: SpriteSheetMetadata | null) => void;
+}) {
+  const { t } = useLocale();
+  const [detecting, setDetecting] = useState(false);
+  const activeAssetIdRef = useRef(asset.assetId);
+  useEffect(() => {
+    activeAssetIdRef.current = asset.assetId;
+  }, [asset.assetId]);
+
+  const sprite = asset.spriteSheet;
+
+  const handleToggle = async (nextChecked: boolean) => {
+    if (disabled || detecting) return;
+    if (!nextChecked) {
+      onSave(null);
+      return;
+    }
+    if (!libraryId) {
+      onSave(DEFAULT_SPRITE_SHEET);
+      return;
+    }
+    const targetAssetId = asset.assetId;
+    setDetecting(true);
+    try {
+      const detected = await detectSpriteSheetFromImageUrl(
+        assetSourcePreviewUrl(libraryId, targetAssetId, asset.currentRevisionId),
+      );
+      if (activeAssetIdRef.current !== targetAssetId) return;
+      onSave(detected ?? DEFAULT_SPRITE_SHEET);
+    } finally {
+      if (activeAssetIdRef.current === targetAssetId) {
+        setDetecting(false);
+      }
+    }
+  };
+
+  return (
+    <div className="editor-field inspector-sprite-section">
+      <div className="inspector-sprite-header">
+        <span className="micro-label">{t("inspector.spriteSheet")}</span>
+        <Switch
+          aria-label={t("inspector.spriteSheet")}
+          checked={Boolean(sprite)}
+          disabled={disabled || detecting}
+          onCheckedChange={(checked) => {
+            void handleToggle(checked);
+          }}
+        />
+      </div>
+      {sprite ? (
+        <InspectorSpriteSheetEditor
+          assetId={asset.assetId}
+          disabled={disabled}
+          onSave={onSave}
+          sprite={sprite}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function InspectorSpriteSheetEditor({
+  assetId,
+  disabled,
+  onSave,
+  sprite,
+}: {
+  assetId: string;
+  disabled: boolean;
+  onSave: (spriteSheet: SpriteSheetMetadata | null) => void;
+  sprite: SpriteSheetMetadata;
+}) {
+  const { t } = useLocale();
+  const spriteSyncKey = `${assetId}:${sprite.rows}:${sprite.cols}:${sprite.frameCount}:${sprite.fps}`;
+  const [trackedSyncKey, setTrackedSyncKey] = useState(spriteSyncKey);
+  const [draft, setDraft] = useState({
+    rows: String(sprite.rows),
+    cols: String(sprite.cols),
+    frameCount: String(sprite.frameCount),
+    fps: String(sprite.fps),
+  });
+
+  if (trackedSyncKey !== spriteSyncKey) {
+    setTrackedSyncKey(spriteSyncKey);
+    setDraft({
+      rows: String(sprite.rows),
+      cols: String(sprite.cols),
+      frameCount: String(sprite.frameCount),
+      fps: String(sprite.fps),
+    });
+  }
+
+  const commitDraft = () => {
+    if (disabled) return;
+    const rawRows = Number.parseInt(draft.rows, 10);
+    const rawCols = Number.parseInt(draft.cols, 10);
+    const rawFrames = Number.parseInt(draft.frameCount, 10);
+    const rawFps = Number.parseInt(draft.fps, 10);
+    const nextRows = Number.isFinite(rawRows) ? rawRows : sprite.rows;
+    const nextCols = Number.isFinite(rawCols) ? rawCols : sprite.cols;
+    // When the user changes rows or cols without editing frameCount, keep
+    // frameCount at full grid capacity if it previously matched full grid capacity.
+    const wasFullGrid = sprite.frameCount === sprite.rows * sprite.cols;
+    const rowsOrColsChanged = nextRows !== sprite.rows || nextCols !== sprite.cols;
+    const nextNormalized = normalizeSpriteSheetInput({
+      rows: nextRows,
+      cols: nextCols,
+      frameCount:
+        rowsOrColsChanged && wasFullGrid && rawFrames === sprite.frameCount
+          ? nextRows * nextCols
+          : Number.isFinite(rawFrames)
+            ? rawFrames
+            : sprite.frameCount,
+      fps: Number.isFinite(rawFps) ? rawFps : sprite.fps,
+    });
+    setDraft({
+      rows: String(nextNormalized.rows),
+      cols: String(nextNormalized.cols),
+      frameCount: String(nextNormalized.frameCount),
+      fps: String(nextNormalized.fps),
+    });
+    if (
+      nextNormalized.rows !== sprite.rows
+      || nextNormalized.cols !== sprite.cols
+      || nextNormalized.frameCount !== sprite.frameCount
+      || nextNormalized.fps !== sprite.fps
+    ) {
+      onSave(nextNormalized);
+    }
+  };
+
+  return (
+      <div className="inspector-sprite-grid">
+        {(
+          [
+            ["rows", t("inspector.spriteRows"), SPRITE_SHEET_LIMITS.minRows, SPRITE_SHEET_LIMITS.maxRows],
+            ["cols", t("inspector.spriteCols"), SPRITE_SHEET_LIMITS.minCols, SPRITE_SHEET_LIMITS.maxCols],
+            ["frameCount", t("inspector.spriteFrames"), SPRITE_SHEET_LIMITS.minFrameCount, SPRITE_SHEET_LIMITS.maxFrameCount],
+            ["fps", t("inspector.spriteFps"), SPRITE_SHEET_LIMITS.minFps, SPRITE_SHEET_LIMITS.maxFps],
+          ] as const
+        ).map(([field, label, min, max]) => (
+          <label className="inspector-sprite-cell" key={field}>
+            <span className="inspector-sprite-cell-label">{label}</span>
+            <input
+              className="text-field inspector-input inspector-sprite-number"
+              disabled={disabled}
+              inputMode="numeric"
+              max={max}
+              min={min}
+              onBlur={commitDraft}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setDraft((current) => ({ ...current, [field]: value }));
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  commitDraft();
+                  event.currentTarget.blur();
+                }
+              }}
+              type="number"
+              value={draft[field]}
+            />
+          </label>
+        ))}
+      </div>
+  );
+}
+
 // --- Component ---
 
 export function InspectorPanel(props: InspectorPanelProps) {
@@ -690,6 +909,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
     pluginContributionRefreshKey = null,
     folderInspector = null,
     extractedMetadataRefreshKey = 0,
+    onSaveSpriteSheet,
   } = props;
 
   const { locale, t } = useLocale();
@@ -793,12 +1013,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
       && isEmbeddedImageMetadataExtension(selectedAsset.relativeFilePath);
     // Serpent-485aeb: font facts are read on demand from the font file itself.
     const isFont = selectedAsset?.mediaType === "font";
+    const isModel = selectedAsset?.mediaType === "model";
     const shouldFetch =
       Boolean(
         api &&
           libraryId &&
           assetId &&
-          (isVideo || isAudio || isGif || isEmbeddedImage || isFont) &&
+          (isVideo || isAudio || isGif || isEmbeddedImage || isFont || isModel) &&
           selectionCount < 2,
       );
 
@@ -886,6 +1107,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
 
   const fontExtractedMetadata =
     selectedAsset?.mediaType === "font"
+    && selectionCount < 2
+    && videoTechCache?.assetId === selectedAsset.assetId
+      ? videoTechCache.metadata
+      : null;
+
+  const modelExtractedMetadata =
+    selectedAsset?.mediaType === "model"
     && selectionCount < 2
     && videoTechCache?.assetId === selectedAsset.assetId
       ? videoTechCache.metadata
@@ -1104,6 +1332,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
         fps: selectedAsset.sequence.fps,
       }));
     }
+    if (selectedAsset.spriteSheet) {
+      parts.push(t("inspector.spriteInfo", {
+        cols: selectedAsset.spriteSheet.cols,
+        rows: selectedAsset.spriteSheet.rows,
+        count: selectedAsset.spriteSheet.frameCount,
+        fps: selectedAsset.spriteSheet.fps,
+      }));
+    }
     // Only pixel media (image / video / GIF) show a resolution here; a 3D
     // model's bounding box is not one (Serpent-b1b0f2).
     if (
@@ -1177,6 +1413,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
         formatNumber: (value) => value.toLocaleString(locale),
       }),
     [fontExtractedMetadata, locale, t],
+  );
+
+  const modelMetadataRows = useMemo(
+    () =>
+      buildModelInspectorRows(modelExtractedMetadata, {
+        formatNumber: (value) => value.toLocaleString(locale),
+      }),
+    [modelExtractedMetadata, locale],
   );
 
   const rawMetadataRows = useMemo(() => {
@@ -1466,11 +1710,19 @@ export function InspectorPanel(props: InspectorPanelProps) {
           />
 
           <PluginInspectorViews
+            context={pluginContributionContext}
             libraryId={libraryId ?? library?.libraryId}
+            locale={locale}
             pluginApi={pluginApi}
+            primaryAsset={selectedAsset}
             primaryAssetId={selectedAsset.assetId}
             refreshKey={pluginContributionRefreshKey}
             selectedAssetIds={props.selectedAssetIds ?? inspectorSelectedAssetIds}
+            selectedAssets={
+              selectedAssets.length > 0
+                ? selectedAssets
+                : [selectedAsset]
+            }
           />
 
           {/* --- Asset metadata editor (compact) --- */}
@@ -1573,6 +1825,11 @@ export function InspectorPanel(props: InspectorPanelProps) {
               })()}
 
               {(() => {
+                // Multi-select hides auto color palette completely so users are
+                // not misled by a single-image swatch bar.
+                if (isMultiEdit || selectionCount >= 2) {
+                  return null;
+                }
                 // Serpent-uz1: palette chrome is image/video only — never show
                 // pending extract UI for audio/text/other (e.g. waveform covers).
                 const paletteMediaTypes = (
@@ -1632,6 +1889,20 @@ export function InspectorPanel(props: InspectorPanelProps) {
               </div>
                 );
               })()}
+
+              {!isMultiEdit &&
+              selectedAsset &&
+              isSpriteEligibleAsset(selectedAsset) &&
+              selectedAsset.spriteSheet &&
+              !selectedAsset.sequence &&
+              onSaveSpriteSheet ? (
+                <InspectorSpriteSheetSection
+                  asset={selectedAsset}
+                  disabled={!metadataReady}
+                  libraryId={library?.libraryId ?? null}
+                  onSave={onSaveSpriteSheet}
+                />
+              ) : null}
 
               {(() => {
                 const descriptionEditable =
@@ -1784,7 +2055,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
           {(technicalInfoParts.length > 0
             || embeddedMetadataRows.length > 0
             || rawTechnicalMetadataRows.length > 0
-            || fontMetadataRows.length > 0) && (
+            || fontMetadataRows.length > 0
+            || modelMetadataRows.length > 0) && (
             <div
               aria-label={t("inspector.technicalMetadata")}
               className="inspector-tech-bar"
@@ -1793,6 +2065,19 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <span className="inspector-tech-part" key={part}>
                   {part}
                 </span>
+              ))}
+              {modelMetadataRows.map((row) => (
+                <div
+                  className="inspector-tech-part inspector-raw-tech-row"
+                  data-field={`model-${row.key}`}
+                  data-hover-tip={`${t(row.labelKey)}: ${row.value}`}
+                  key={`model-${row.key}`}
+                >
+                  <span className="inspector-raw-tech-label">
+                    {t(row.labelKey)}
+                  </span>
+                  <span className="inspector-raw-tech-value">{row.value}</span>
+                </div>
               ))}
               {fontMetadataRows.map((row) => (
                 <div
@@ -1848,6 +2133,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
           byteSize={folderInspector.byteSize}
           entries={folderInspector.entries}
           libraryId={libraryId}
+          onRelinkFolder={folderInspector.onRelinkFolder}
         />
       ) : library ? (
         <div className="inspector-content">

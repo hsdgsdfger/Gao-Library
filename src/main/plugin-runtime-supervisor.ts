@@ -99,9 +99,24 @@ export type PluginRuntimeHostCommandHandler = (
 ) => Promise<unknown>;
 
 export type PluginRuntimeStorageHandler = (input: {
-  operation: 'get' | 'set' | 'delete' | 'list' | 'get-directory';
+  operation:
+    | 'get'
+    | 'set'
+    | 'delete'
+    | 'list'
+    | 'get-directory'
+    | 'read-document'
+    | 'write-document'
+    | 'delete-document'
+    | 'list-documents'
+    | 'asset-data-get'
+    | 'asset-data-set'
+    | 'asset-data-delete'
+    | 'asset-data-list';
   scope?: 'library' | 'user';
   key?: string;
+  documentId?: string;
+  assetId?: string;
   value?: unknown;
   context: {
     instanceId: string;
@@ -210,6 +225,7 @@ export class PluginRuntimeSupervisor {
   #pendingCommandCompletions = new Map<string, PluginCommandTimeoutHandle & {
     resolve(complete: PluginCommandComplete): void;
   }>();
+  #deactivationWaiters = new Map<string, Array<() => void>>();
 
   constructor(
     private readonly options: {
@@ -302,11 +318,43 @@ export class PluginRuntimeSupervisor {
       errorCode: 'PLUGIN_JOB_INSTANCE_DEACTIVATED',
       errorDetail: `The plugin instance was deactivated (${reason}).`,
     });
+    this.#settlePendingCommands(instanceId, `The plugin instance was deactivated (${reason}).`);
     this.options.onInstanceDeactivated?.(instanceId);
     this.#post({
       type: 'plugin-runtime.deactivate',
       instanceId,
       reason,
+    });
+  }
+
+  /**
+   * Gracefully deactivates a plugin instance and awaits the child's
+   * deactivation acknowledgement (bounded by `timeoutMs`) so callers can
+   * safely tear down files without racing an active plugin.
+   */
+  deactivateAndWait(
+    instanceId: string,
+    reason: PluginRuntimeDeactivateReason,
+    timeoutMs = 3_000,
+  ): Promise<void> {
+    if (!this.#instances.has(instanceId)) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.#instances.delete(instanceId);
+        this.#resolveDeactivationWaiters(instanceId);
+        done();
+      }, timeoutMs);
+      const waiters = this.#deactivationWaiters.get(instanceId) ?? [];
+      waiters.push(done);
+      this.#deactivationWaiters.set(instanceId, waiters);
+      this.deactivate(instanceId, reason);
     });
   }
 
@@ -709,7 +757,9 @@ export class PluginRuntimeSupervisor {
     child.kill();
     this.#child = undefined;
     this.#ready = false;
+    this.#settleAllPendingOperations('The plugin runtime was shut down.');
     this.#instances.clear();
+    this.#resolveDeactivationWaiters(undefined);
     if (this.#readyTimer !== undefined) clearTimeout(this.#readyTimer);
   }
 
@@ -746,9 +796,11 @@ export class PluginRuntimeSupervisor {
       errorCode: 'PLUGIN_JOB_RUNTIME_HEARTBEAT_TIMEOUT',
       errorDetail: 'The plugin runtime stopped responding before the job completed.',
     });
+    this.#settleAllPendingOperations('The plugin runtime stopped responding.');
     this.#child = undefined;
     this.#ready = false;
     this.#instances.clear();
+    this.#resolveDeactivationWaiters(undefined);
     this.#stopHeartbeatWatch();
     for (const instance of instances) {
       this.#notifyCrash({
@@ -813,6 +865,65 @@ export class PluginRuntimeSupervisor {
     if (oldest !== undefined) this.#ignoredJobCompletions.delete(oldest);
   }
 
+  #settlePendingCommands(instanceId: string | undefined, errorDetail: string): void {
+    for (const [invokeId, pending] of this.#pendingCommandCompletions) {
+      if (instanceId !== undefined && pending.instanceId !== instanceId) continue;
+      clearPluginCommandTimeout(pending);
+      this.#pendingCommandCompletions.delete(invokeId);
+      pending.resolve({
+        invokeId,
+        status: 'failed',
+        errorCode: 'PLUGIN_COMMAND_INSTANCE_UNAVAILABLE',
+        errorDetail,
+      });
+    }
+  }
+
+  #settleAllPendingOperations(errorDetail: string): void {
+    this.#settlePendingCommands(undefined, errorDetail);
+    for (const [invokeId, pending] of this.#pendingHookDecisions) {
+      clearTimeout(pending.timer);
+      this.#pendingHookDecisions.delete(invokeId);
+      pending.resolve({ action: 'allow' });
+    }
+    for (const [invokeId, pending] of this.#pendingProviderCompletions) {
+      clearTimeout(pending.timer);
+      this.#pendingProviderCompletions.delete(invokeId);
+      pending.resolve({
+        invokeId,
+        status: 'failed',
+        values: [],
+        errorCode: 'PLUGIN_PROVIDER_RUNTIME_UNAVAILABLE',
+        errorDetail,
+      });
+    }
+    for (const [invokeId, pending] of this.#pendingSearches) {
+      clearTimeout(pending.timer);
+      pending.signalCleanup?.();
+      this.#pendingSearches.delete(invokeId);
+      pending.resolve({
+        invokeId,
+        status: 'failed',
+        errorCode: 'PLUGIN_SEARCH_RUNTIME_UNAVAILABLE',
+        errorDetail,
+      });
+    }
+  }
+
+  #resolveDeactivationWaiters(instanceId: string | undefined): void {
+    if (instanceId === undefined) {
+      for (const waiters of this.#deactivationWaiters.values()) {
+        for (const resolve of waiters) resolve();
+      }
+      this.#deactivationWaiters.clear();
+      return;
+    }
+    const waiters = this.#deactivationWaiters.get(instanceId);
+    if (waiters === undefined) return;
+    this.#deactivationWaiters.delete(instanceId);
+    for (const resolve of waiters) resolve();
+  }
+
   #onExit(code: unknown): void {
     this.#stopHeartbeatWatch();
     const instances = [...this.#instances.values()];
@@ -821,9 +932,11 @@ export class PluginRuntimeSupervisor {
       errorCode: 'PLUGIN_JOB_RUNTIME_PROCESS_EXITED',
       errorDetail: `The standard plugin host exited before the job completed (${String(code)}).`,
     });
+    this.#settleAllPendingOperations(`The standard plugin host exited (${String(code)}).`);
     this.#child = undefined;
     this.#ready = false;
     this.#instances.clear();
+    this.#resolveDeactivationWaiters(undefined);
     this.#failReady(new Error(`The standard plugin host exited unexpectedly (${String(code)}).`));
     for (const instance of instances) {
       this.#notifyCrash({
@@ -849,7 +962,10 @@ export class PluginRuntimeSupervisor {
   }
 
   #onMessage(raw: unknown): void {
-    const payload = typeof raw === 'object' && raw !== null && 'data' in raw
+    const payload = typeof raw === 'object'
+      && raw !== null
+      && !('type' in raw)
+      && 'data' in raw
       ? (raw as { data: unknown }).data
       : raw;
     const protocol = parsePluginRuntimeChildMessage(payload);
@@ -946,6 +1062,7 @@ export class PluginRuntimeSupervisor {
         errorDetail: message.message,
       });
       this.#instances.delete(message.instanceId);
+      this.#resolveDeactivationWaiters(message.instanceId);
       if (instance !== undefined) {
         this.#notifyCrash({
           instanceId: message.instanceId,
@@ -965,6 +1082,7 @@ export class PluginRuntimeSupervisor {
         errorDetail: `The plugin instance was deactivated (${message.reason}).`,
       });
       this.#instances.delete(message.instanceId);
+      this.#resolveDeactivationWaiters(message.instanceId);
       return;
     }
     if (message.type === 'plugin-runtime.console') {
@@ -1214,6 +1332,8 @@ export class PluginRuntimeSupervisor {
             : 'library'
         ),
         ...(message.key === undefined ? {} : { key: message.key }),
+        ...(message.documentId === undefined ? {} : { documentId: message.documentId }),
+        ...(message.assetId === undefined ? {} : { assetId: message.assetId }),
         ...(message.value === undefined ? {} : { value: message.value }),
         context: {
           instanceId: message.instanceId,

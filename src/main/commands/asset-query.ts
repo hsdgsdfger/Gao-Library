@@ -46,6 +46,7 @@ export function executeAssetQueryMainCommand(
         palette: request.palette,
         sourcePageUrl: request.sourcePageUrl,
         author: request.author,
+        spriteSheet: request.spriteSheet,
       };
     case "asset.metadata.backfill.request":
       return { type: "asset.metadata.backfill", libraryId: request.libraryId };
@@ -70,6 +71,7 @@ export function executeAssetQueryMainCommand(
         limit: request.limit,
         offset: request.offset,
         showIgnored: request.showIgnored,
+        filenamePrefix: request.filenamePrefix,
       };
     default:
       return undefined;
