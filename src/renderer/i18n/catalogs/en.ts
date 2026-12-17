@@ -187,6 +187,14 @@ export const en = {
     mainMenuReload: "Reload",
     mainMenuForceReload: "Force Reload",
     mainMenuToggleDevTools: "Toggle Developer Tools",
+    mainMenuNewWindow: "New Window",
+    mainMenuAlwaysOnTop: "Float on Top",
+    pinWindow: "Pin window on top",
+    unpinWindow: "Unpin window from top",
+    unsavedWindowCloseTitle: "Unsaved changes in this window",
+    unsavedWindowCloseBody: "Closing this window will discard unsaved edits ({summary}). Discard changes and close?",
+    unsavedWindowCloseBodyGeneric: "Closing this window will discard unsaved edits. Discard changes and close?",
+    discardAndCloseWindow: "Discard & Close",
     mainMenuToggleFullscreen: "Toggle Full Screen",
     mainMenuCloseWindow: "Close Window",
     mainMenuMinimize: "Minimize",
@@ -303,6 +311,7 @@ export const en = {
     selectedCount: "{count} tags selected",
     clearSelection: "Clear selection",
     openTag: "Browse tag assets",
+    openInNewWindow: "Open in New Window",
     searchAll: "Search assets with all {count} tags",
     searchAny: "Search assets with any of the tags",
     merge: "Merge {count} tags…",
@@ -670,8 +679,13 @@ export const en = {
       removeTags: "Remove tags…",
       addTag: "Add tag",
       removeTag: "Remove tag",
-      useAsFolderCover: "Set as folder cover"
-      ,ignore: "Ignore"
+      useAsFolderCover: "Set as folder cover",
+      setCustomCover: "Set custom cover",
+      setCustomCoverFromLibrary: "Choose from library…",
+      setCustomCoverFromFile: "Choose local image…",
+      clearCustomCover: "Clear custom cover",
+      customCoverPickerTitle: "Choose Custom Cover Image",
+      ignore: "Ignore"
       ,unignore: "Unignore"
     },
     assets: {
@@ -701,6 +715,7 @@ export const en = {
       importLinked: "Import linked folder",
       rename: "Rename…",
       openInNewTab: "Open in New Tab",
+      openInNewWindow: "Open in New Window",
       revealInFinder: "Open in Finder",
       revealInExplorer: "Open in File Explorer",
       revealInExplorerShort: "Open in Explorer",
@@ -728,6 +743,8 @@ export const en = {
       clearCover: "Restore default cover",
     },
   collection: {
+      openInNewTab: "Open in New Tab",
+      openInNewWindow: "Open in New Window",
       newSubcollection: "New subcollection",
       rename: "Rename collection",
       editDetails: "Edit collection details",
@@ -739,6 +756,8 @@ export const en = {
       removeFrom: "Remove from collection: {name}"
     },
     smartCollection: {
+      openInNewTab: "Open in New Tab",
+      openInNewWindow: "Open in New Window",
       rename: "Rename smart collection",
       updateQuery: "Update with current criteria",
       delete: "Delete smart collection",
@@ -812,6 +831,12 @@ export const en = {
   },
   contextMenu: {
     pluginCommands: "Plugin commands",
+    newSubmenu: "New",
+    newTextFile: "Text document (.txt)",
+    newMarkdownFile: "Markdown document (.md)",
+    newOnlineLink: "Online link",
+    defaultNewTextFileName: "Untitled.txt",
+    defaultNewMarkdownFileName: "Untitled.md",
     pluginGroups: {
       imageProcessing: "Image processing",
       mediaTools: "Media tools"
@@ -1703,6 +1728,8 @@ export const en = {
         refresh: "Refresh assets",
         newTab: "New workspace tab",
         closeTab: "Close current tab",
+        newWindow: "New workspace window",
+        alwaysOnTop: "Pin current window on top",
       },
       viewer: {
         playPause: "Play/pause",
@@ -2729,6 +2756,36 @@ export const en = {
     errorTitle: "Could not show 3D preview",
     retry: "Retry",
     hdri: "Environment",
+    material: "Materials",
+    materialPanel: {
+      title: "Material Overrides",
+      slotLabel: "Material Slot",
+      workflowLabel: "Workflow",
+      workflows: {
+        metallicRoughness: "Metallic / Roughness",
+        specularGlossiness: "Specular / Glossiness"
+      },
+      slots: {
+        baseColor: "Base Color",
+        diffuse: "Diffuse",
+        normal: "Normal",
+        metallic: "Metallic",
+        specular: "Specular",
+        roughness: "Roughness",
+        glossiness: "Glossiness"
+      },
+      embedded: "Embedded texture",
+      unset: "No texture assigned",
+      missingBadge: "Missing",
+      missingHint: "Missing texture detected; rendering slot in unlit magenta.",
+      pickFromLibrary: "Library",
+      pickExternal: "File...",
+      clearTexture: "Clear texture",
+      resetSlot: "Reset Material",
+      resetAll: "Reset All",
+      noMaterialSlots: "No configurable material slots on this model",
+      pickAssetTitle: "Select Texture from Library"
+    },
     lightIntensity: "Light intensity",
     displayMode: "Display mode",
     displayModes: {
@@ -2780,6 +2837,29 @@ export const en = {
       right: "Right",
       up: "Up"
     }
+  },
+  resourcePicker: {
+    allAssets: "All Assets",
+    managedFolders: "Folders",
+    linkedFolders: "Linked Folders",
+    folderSearchPlaceholder: "Filter folders...",
+    searchPlaceholder: "Search by filename...",
+    sortName: "Name",
+    sortCreated: "Date created",
+    sortModified: "Date modified",
+    sortSize: "File size",
+    sortCount: "Asset count",
+    sortCustom: "Custom order",
+    sortOrderToggle: "Toggle sort direction",
+    loading: "Loading resources...",
+    empty: "No matching resources",
+    emptyFolders: "No matching folders",
+    emptyFolderMode: "Select a folder",
+    selectedPrefix: "Selected:",
+    nothingSelected: "Nothing selected",
+    confirm: "Select",
+    cancel: "Cancel",
+    filterLabel: "Format:"
   },
   browse: {
     prefixMatchReadout: "{prefix} · {current} of {total}"
@@ -3478,5 +3558,20 @@ export const en = {
     providerLabel: "Source",
     linkFieldLabel: "Online URL",
     saveUrl: "Save URL"
+  },
+  multiWindow: {
+    tearOffPreviewHint: "Release to open in new window · Esc to cancel",
+    moveSingleWindowHint: "Release to move window here · Esc to cancel",
+    dropMoveToFolder: "Move to “{name}”",
+    dropCopyToFolder: "Copy to “{name}”",
+    dropAddToCollection: "Add to collection “{name}”",
+    dropMoveToTrash: "Move to Trash",
+    dropForbiddenSameFolder: "Already in this folder",
+    dropForbiddenNonContainer: "Cannot drop assets directly into this view",
+    viewerExternalTrashed: "This asset was moved to Trash in another window",
+    viewerExternalMoved: "This asset was moved to “{name}” in another window",
+    viewerExternalMovedGeneric: "This asset was moved out of this folder in another window",
+    viewerRestoreNow: "Restore Now",
+    viewerSwitchNext: "Next Item"
   }
 } as CatalogMessages<typeof zhCN>;
