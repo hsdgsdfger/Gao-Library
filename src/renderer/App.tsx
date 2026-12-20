@@ -15304,6 +15304,81 @@ function AppInner() {
   }
   advanceOpenViewerRef.current = advanceOpenViewer;
 
+  /**
+   * 删除/移出动作会先做乐观移除（applyLocalAssetRemoval），等接口返回时被删资产
+   * 已经从 visibleAssets 里消失，原 advanceOpenViewer 按 removedId 查 index 恒为 -1，
+   * 于是误判“没有下一张”而直接关闭查看器。这里在删除前先按全量顺序记下邻居。
+   */
+  async function captureViewerNeighborId(removedId: string): Promise<string | null> {
+    const index = visibleAssets.findIndex((item) => item.assetId === removedId);
+    const loadedNext = index >= 0 ? visibleAssets[index + 1] : undefined;
+    if (loadedNext) return loadedNext.assetId;
+    const ids = await fetchBrowseScopeAssetIds();
+    if (ids && ids.length > 0) {
+      const ordered = showTrash ? ids : shuffleBrowseItems(ids, shuffleSeed, true);
+      const rank = ordered.indexOf(removedId);
+      if (rank >= 0) {
+        const fullNext = ordered[rank + 1] ?? (rank > 0 ? ordered[rank - 1] : null);
+        if (fullNext && fullNext !== removedId) return fullNext;
+      }
+    }
+    if (index > 0) return visibleAssets[index - 1]!.assetId;
+    return null;
+  }
+
+  async function openViewerAssetById(assetId: string): Promise<void> {
+    const loaded = assetsRef.current.find((item) => item.assetId === assetId)
+      ?? trashedAssets.find((item) => item.assetId === assetId);
+    if (loaded) {
+      navigateAssetPreview(loaded);
+      return;
+    }
+    if (!api || !library) {
+      await closeAssetPreview();
+      return;
+    }
+    const result = await api.listAssets({
+      libraryId: library.libraryId,
+      assetIds: [assetId],
+      recursive: true,
+      showIgnored: true,
+    });
+    if (result.ok && result.value[0]) {
+      navigateAssetPreview(result.value[0]);
+      return;
+    }
+    if (showTrash) {
+      const trashResult = await api.listTrash({ libraryId: library.libraryId });
+      const trashed = trashResult.ok
+        ? trashResult.value.find((item) => item.assetId === assetId)
+        : undefined;
+      if (trashed) {
+        navigateAssetPreview(trashed);
+        return;
+      }
+    }
+    await closeAssetPreview();
+  }
+
+  function advanceOpenViewerAfterRemoval(
+    assetIds: readonly string[],
+    remove: () => Promise<unknown>,
+  ): void {
+    const viewedId = previewAssetRef.current?.assetId;
+    if (!viewedId || !assetIds.includes(viewedId)) {
+      void remove();
+      return;
+    }
+    void (async () => {
+      const nextId = await captureViewerNeighborId(viewedId);
+      const result = await remove();
+      if (!result) return;
+      if (previewAssetRef.current?.assetId !== viewedId) return;
+      if (nextId) await openViewerAssetById(nextId);
+      else await closeAssetPreview();
+    })();
+  }
+
   useWorkspaceTabShortcuts({
     enabled: Boolean(library),
     platform: SHORTCUT_PLATFORM,
@@ -15378,10 +15453,9 @@ function AppInner() {
       void handleOpenExternal(assetId);
     },
     onTrashManaged: (assetIds) => {
-      const viewedId = previewAssetRef.current?.assetId;
-      void trashManagedAssets(assetIds).then(() => {
-        if (viewedId && assetIds.includes(viewedId)) advanceOpenViewer(viewedId);
-      });
+      advanceOpenViewerAfterRemoval(assetIds, () =>
+        trashManagedAssets(assetIds).then((historyEntryId) => Boolean(historyEntryId)),
+      );
     },
     onRename: openAssetRename,
     onCutFiles: (assetIds, folderIds) => { void handleCopyAssetFiles(assetIds, "cut", folderIds); },
@@ -15403,17 +15477,16 @@ function AppInner() {
       requestSelectionDiskDelete([...assetIds], folderIds);
     },
     onPermanentDelete: (assetIds) => {
-      const viewedId = previewAssetRef.current?.assetId;
-      void deletePermanentFromTrash([...assetIds]).then((removed) => {
-        if (removed && viewedId && assetIds.includes(viewedId)) advanceOpenViewer(viewedId);
-      });
+      advanceOpenViewerAfterRemoval(assetIds, () =>
+        deletePermanentFromTrash([...assetIds]),
+      );
     },
     onRemoveFromCurrentCollection: (assetIds) => {
       if (!activeCollectionId) return;
-      const viewedId = previewAssetRef.current?.assetId;
-      void batchRemoveSelectionFromCollection(activeCollectionId, [...assetIds]).then((removed) => {
-        if (removed && viewedId && assetIds.includes(viewedId)) advanceOpenViewer(viewedId);
-      });
+      const collectionId = activeCollectionId;
+      advanceOpenViewerAfterRemoval(assetIds, () =>
+        batchRemoveSelectionFromCollection(collectionId, [...assetIds]),
+      );
     },
     onRefreshDisk: () => {
       void refreshAssets();
@@ -20065,22 +20138,22 @@ function AppInner() {
             }}
             onPermanentDelete={() => {
               const assetId = previewAsset.assetId;
-              void deletePermanentFromTrash([assetId]).then((removed) => {
-                if (removed) advanceOpenViewer(assetId);
-              });
+              advanceOpenViewerAfterRemoval([assetId], () =>
+                deletePermanentFromTrash([assetId]),
+              );
             }}
             onRemoveFromCollection={() => {
               if (!activeCollectionId) return;
               const assetId = previewAsset.assetId;
-              void batchRemoveSelectionFromCollection(activeCollectionId, [assetId]).then((removed) => {
-                if (removed) advanceOpenViewer(assetId);
-              });
+              advanceOpenViewerAfterRemoval([assetId], () =>
+                batchRemoveSelectionFromCollection(activeCollectionId, [assetId]),
+              );
             }}
             onTrashAsset={() => {
               const assetId = previewAsset.assetId;
-              void trashManagedAssets([assetId]).then(() => {
-                advanceOpenViewer(assetId);
-              });
+              advanceOpenViewerAfterRemoval([assetId], () =>
+                trashManagedAssets([assetId]).then((historyEntryId) => Boolean(historyEntryId)),
+              );
             }}
             videoTransportOnApproach={viewerChromePrefs.videoTransportOnApproach}
             onChromeActivity={onViewerChromeActivity}
