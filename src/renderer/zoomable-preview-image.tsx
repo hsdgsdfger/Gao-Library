@@ -389,7 +389,9 @@ export const ZoomableImage = forwardRef<
                   measureFromImage(event.currentTarget);
                   // The placeholder is already a valid presentation for a
                   // preloading viewer; it must not set the full-source latch.
-                  notifyPresentationReady();
+                  // 但切图过渡（preloadOnly）中别拿缩略图抢跑顶掉旧图，
+                  // 等清晰原图 decode 完成后由 full 层触发切换。
+                  if (!preloadOnly) notifyPresentationReady();
                 } else {
                   promoteDecodedImage(event.currentTarget, paintSrc);
                 }

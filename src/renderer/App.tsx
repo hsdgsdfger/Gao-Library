@@ -5,6 +5,10 @@ import {
   hasNonEmptyDomTextSelection,
 } from './clipboard-selection';
 import { useMediaPlayback } from './use-media-playback';
+import {
+  isViewerImagePrefetchable,
+  prefetchViewerImage,
+} from "./viewer-image-prefetch";
 import { LocalConfirmationHost, useLocalConfirmation, requestConfirmation } from "./local-confirmation";
 import {
   useCallback,
@@ -5607,6 +5611,22 @@ function AppInner() {
     }
   }, [navHistoryRef, selectionAnchorRef, setNavHistoryUi, syncActiveWorkspaceTabLocation]);
 
+  const viewerPrefetchOrderRef = useRef<{
+    key: string;
+    ids: string[];
+    fetchedAt: number;
+  } | null>(null);
+  const viewerPrefetchSummaryRef = useRef<Map<string, AssetSummary>>(new Map());
+
+  function viewerPrefetchScopeKey(
+    libraryId: string,
+    scopeKey: string,
+    seed: number | null,
+    trashView: boolean,
+  ): string {
+    return `${libraryId}\u0000${scopeKey}\u0000${seed ?? ""}\u0000${trashView ? "trash" : "assets"}`;
+  }
+
   /**
    * Serpent-viewer-nav: 查看器翻页以「整个浏览范围的全量 id 顺序」为准，而不是
    * 只认已加载的 visibleAssets 页。原实现用 visibleAssets.findIndex 求 rank，
@@ -5619,6 +5639,16 @@ function AppInner() {
     const ids = await fetchBrowseScopeAssetIds();
     if (!ids || ids.length === 0) return;
     const ordered = showTrash ? ids : shuffleBrowseItems(ids, shuffleSeed, true);
+    viewerPrefetchOrderRef.current = {
+      key: viewerPrefetchScopeKey(
+        library.libraryId,
+        browseSelectionScopeKey,
+        shuffleSeed,
+        showTrash,
+      ),
+      ids: ordered,
+      fetchedAt: Date.now(),
+    };
     const rank = ordered.indexOf(current.assetId);
     if (rank < 0) {
       // 当前资产已不在浏览范围（被删除或筛选变化）：退化为已加载列表内步进。
@@ -5645,11 +5675,124 @@ function AppInner() {
     if (result.ok && result.value[0]) navigateAssetPreview(result.value[0]);
   }, [
     api,
+    browseSelectionScopeKey,
     fetchBrowseScopeAssetIds,
     library,
     navigateAssetPreview,
     showTrash,
     shuffleSeed,
+    visibleAssets,
+  ]);
+
+  /**
+   * 查看器相邻图片预取：当前图片（含删除后切换到的下一张）确定后，后台预热
+   * 前后各 3 张静态原图 —— 提前 requestPreview 缓存解析结果并解码原图。
+   * 已加载页里直接取邻居；靠近页边界或当前图不在已加载页时，再异步补全量顺序。
+   * 预取不阻塞当前图片展示；只预热，不改变列表顺序与选择。
+   */
+  useEffect(() => {
+    if (!api || !library || !previewAsset) return;
+    if (!isViewerImagePrefetchable(previewAsset)) return;
+    const libraryId = library.libraryId;
+    const currentId = previewAsset.assetId;
+    const plannedIds = new Set<string>([currentId]);
+    const planPrefetch = (asset: AssetSummary | undefined) => {
+      if (!asset || plannedIds.has(asset.assetId)) return;
+      if (!isViewerImagePrefetchable(asset)) return;
+      plannedIds.add(asset.assetId);
+      prefetchViewerImage(api, libraryId, asset);
+    };
+
+    const visibleIndex = visibleAssets.findIndex((item) => item.assetId === currentId);
+    if (visibleIndex >= 0) {
+      for (const distance of [1, -1, 2, -2, 3, -3]) {
+        planPrefetch(visibleAssets[visibleIndex + distance]);
+      }
+    }
+
+    const needsFullOrder =
+      visibleIndex < 0
+      || visibleIndex < 3
+      || visibleIndex + 3 >= visibleAssets.length;
+    if (!needsFullOrder) return;
+
+    let cancelled = false;
+    const scopeOrderKey = viewerPrefetchScopeKey(
+      libraryId,
+      browseSelectionScopeKey,
+      shuffleSeed,
+      showTrash,
+    );
+    void (async () => {
+      let ordered: string[] | null = null;
+      const cachedOrder = viewerPrefetchOrderRef.current;
+      if (
+        cachedOrder
+        && cachedOrder.key === scopeOrderKey
+        && Date.now() - cachedOrder.fetchedAt < 20_000
+      ) {
+        ordered = cachedOrder.ids;
+      } else {
+        const ids = await fetchBrowseScopeAssetIds();
+        if (cancelled) return;
+        if (ids && ids.length > 0) {
+          ordered = showTrash ? ids : shuffleBrowseItems(ids, shuffleSeed, true);
+          viewerPrefetchOrderRef.current = {
+            key: scopeOrderKey,
+            ids: ordered,
+            fetchedAt: Date.now(),
+          };
+        }
+      }
+      if (cancelled || !ordered) return;
+      const rank = ordered.indexOf(currentId);
+      if (rank < 0) return;
+      const missingIds: string[] = [];
+      for (const distance of [1, -1, 2, -2, 3, -3]) {
+        const targetRank = rank + distance;
+        if (targetRank < 0 || targetRank >= ordered.length) continue;
+        const targetId = ordered[targetRank];
+        if (!targetId || plannedIds.has(targetId)) continue;
+        const known =
+          assetsRef.current.find((item) => item.assetId === targetId)
+          ?? trashedAssets.find((item) => item.assetId === targetId)
+          ?? viewerPrefetchSummaryRef.current.get(targetId);
+        if (known) {
+          planPrefetch(known);
+        } else {
+          plannedIds.add(targetId);
+          missingIds.push(targetId);
+        }
+      }
+      if (missingIds.length === 0) return;
+      const result = await api.listAssets({
+        libraryId,
+        assetIds: missingIds,
+        recursive: true,
+        showIgnored: true,
+      });
+      if (cancelled || !result.ok) return;
+      for (const asset of result.value) {
+        if (viewerPrefetchSummaryRef.current.size >= 120) {
+          const oldestKey = viewerPrefetchSummaryRef.current.keys().next().value;
+          if (oldestKey !== undefined) viewerPrefetchSummaryRef.current.delete(oldestKey);
+        }
+        viewerPrefetchSummaryRef.current.set(asset.assetId, asset);
+        planPrefetch(asset);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    api,
+    browseSelectionScopeKey,
+    fetchBrowseScopeAssetIds,
+    library,
+    previewAsset,
+    showTrash,
+    shuffleSeed,
+    trashedAssets,
     visibleAssets,
   ]);
 
@@ -15369,6 +15512,19 @@ function AppInner() {
       void remove();
       return;
     }
+    const index = visibleAssets.findIndex((item) => item.assetId === viewedId);
+    const immediateNext = index >= 0
+      ? visibleAssets[index + 1] ?? (index > 0 ? visibleAssets[index - 1] ?? null : null)
+      : null;
+    if (immediateNext) {
+      // 已加载列表里就有邻居：先发起删除（同步乐观移除当前图），然后立刻切过去。
+      // 回收站事务、集合刷新等都在后台继续跑，不再卡着查看器等待。
+      void remove();
+      navigateAssetPreview(immediateNext);
+      return;
+    }
+    // 当前图不在已加载页或位于页边界：先抓到全量顺序里的邻居（此时图还在），
+    // 再提交删除并切换；只有真的没有邻居时才关闭查看器。
     void (async () => {
       const nextId = await captureViewerNeighborId(viewedId);
       const result = await remove();

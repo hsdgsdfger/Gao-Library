@@ -63,6 +63,7 @@ import { resolveViewerPrimarySurface } from "./viewer-preview-policy";
 import {
   resolveViewerPlaceholderUrl,
 } from "./viewer-mip-upgrade";
+import { peekViewerPrefetchedImageResolution } from "./viewer-image-prefetch";
 import {
   isRetryableSourceMediaPlaybackError,
   isTransientMediaPlaybackError,
@@ -430,7 +431,9 @@ const AssetPreviewModalContent = forwardRef<
     return () => viewerSessionController.invalidate();
   }, [viewerIdentity, viewerSessionController]);
 
-  const [resolution, setResolution] = useState<PreviewResolution | null>(null);
+  const [resolution, setResolution] = useState<PreviewResolution | null>(() =>
+    peekViewerPrefetchedImageResolution(libraryId, asset),
+  );
   const chromeContrast = useViewerChromeContrast(
     modalRef,
     `${asset.assetId}:${resolution?.url ?? ""}:${resolution?.posterUrl ?? ""}`,
@@ -449,7 +452,9 @@ const AssetPreviewModalContent = forwardRef<
     libraryId,
     viewer: buildPluginViewerState(asset, isFullscreen),
   }), [asset, isFullscreen, libraryId]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(
+    () => peekViewerPrefetchedImageResolution(libraryId, asset) === null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [viewerFailureCode, setViewerFailureCode] = useState<string | null>(null);
   const [viewerFailureReason, setViewerFailureReason] = useState<string | null>(null);
@@ -675,15 +680,16 @@ const AssetPreviewModalContent = forwardRef<
 
   useEffect(() => {
     viewerSessionController.cancelTask("proxy-fallback");
-    setResolution(null);
-    setLoading(true);
+    const cachedResolution = peekViewerPrefetchedImageResolution(libraryId, asset);
+    setResolution(cachedResolution);
+    resolutionRef.current = cachedResolution;
+    setLoading(cachedResolution === null);
     setViewerFailureCode(null);
     setViewerFailureReason(null);
     setSelectedExrPlane(0);
     setSelectedColorSpace(undefined);
     setDisplayTransform(IDENTITY_VIEWER_DISPLAY_TRANSFORM);
     playbackErrorRef.current = null;
-    resolutionRef.current = null;
     requestedProxyFallbackRef.current = null;
     sourcePlaybackRetryAttemptRef.current = 0;
     if (sourcePlaybackRetryTimerRef.current !== null) {
@@ -704,7 +710,7 @@ const AssetPreviewModalContent = forwardRef<
         sourcePlaybackRetryTimerRef.current = null;
       }
     };
-  }, [asset.assetId, asset.currentRevisionId, viewerSessionController]);
+  }, [asset.assetId, asset.currentRevisionId, libraryId, viewerSessionController]);
 
   useEffect(() => {
     const snapshot = initialViewerSnapshotRef.current;
@@ -851,7 +857,12 @@ const AssetPreviewModalContent = forwardRef<
       });
       if (!session || !viewerSessionController.claimInitialRequest(session)) return;
       const fullscreen = document.fullscreenElement === fullscreenElement();
-      void resolvePreview(false, fullscreen ? "fullscreen" : "client");
+      const hasPrefetchedResolution =
+        peekViewerPrefetchedImageResolution(libraryId, asset) !== null;
+      void resolvePreview(
+        hasPrefetchedResolution,
+        fullscreen ? "fullscreen" : "client",
+      );
     }, 0);
     return () => window.clearTimeout(timer);
   }, [
